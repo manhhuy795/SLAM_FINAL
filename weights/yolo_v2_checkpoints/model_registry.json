@@ -1,0 +1,74 @@
+{
+  "yolo11n_v1_baseline.pt": {
+    "filename": "yolo11n_v1_baseline.pt",
+    "path": "F:/SLAM_KLTN-agent-pilot/weights/yolo_v2_checkpoints\\yolo11n_v1_baseline.pt",
+    "model_name": "YOLO11n V1 Baseline",
+    "type": "Baseline Pilot",
+    "architecture": "YOLO11n",
+    "size_mb": 5.24,
+    "sha256": "49d92d8ada4fcfb327d7142db5270ca91732de5f461469a24a7772c3983038bf",
+    "mAP50": 0.2821,
+    "mAP50_95": 0.1604,
+    "latency_cpu_ms": 83.16,
+    "latency_gpu_ms": 6.8,
+    "class_mapping": {
+      "0": "cylinder",
+      "1": "rectangular_box",
+      "2": "triangular_prism"
+    }
+  },
+  "yolo11n_v2_hybrid_best.pt": {
+    "filename": "yolo11n_v2_hybrid_best.pt",
+    "path": "F:/SLAM_KLTN-agent-pilot/weights/yolo_v2_checkpoints\\yolo11n_v2_hybrid_best.pt",
+    "model_name": "YOLO11n V2 Hybrid (Exp A)",
+    "type": "Production Candidate (Recommended)",
+    "architecture": "YOLO11n",
+    "size_mb": 5.24,
+    "sha256": "cb93ad683d511db19f2b86ce450e2ed4dbf1d45030346da0b2eeef29e5c5b029",
+    "mAP50": 0.9886,
+    "mAP50_95": 0.7601,
+    "latency_cpu_ms": 85.9,
+    "latency_gpu_ms": 5.5,
+    "class_mapping": {
+      "0": "cylinder",
+      "1": "rectangular_box",
+      "2": "triangular_prism"
+    }
+  },
+  "yolo11n_v2_nocad_best.pt": {
+    "filename": "yolo11n_v2_nocad_best.pt",
+    "path": "F:/SLAM_KLTN-agent-pilot/weights/yolo_v2_checkpoints\\yolo11n_v2_nocad_best.pt",
+    "model_name": "YOLO11n V2 No-CAD (Exp B)",
+    "type": "Ablation Model",
+    "architecture": "YOLO11n",
+    "size_mb": 5.23,
+    "sha256": "a1eccae5b08e665c34f267a1d2be0513f01f435b5a6a6bf16f43ae64b3ce13f6",
+    "mAP50": 0.9853,
+    "mAP50_95": 0.7387,
+    "latency_cpu_ms": 85.3,
+    "latency_gpu_ms": 5.7,
+    "class_mapping": {
+      "0": "cylinder",
+      "1": "rectangular_box",
+      "2": "triangular_prism"
+    }
+  },
+  "yolo11s_v2_hybrid_best.pt": {
+    "filename": "yolo11s_v2_hybrid_best.pt",
+    "path": "F:/SLAM_KLTN-agent-pilot/weights/yolo_v2_checkpoints\\yolo11s_v2_hybrid_best.pt",
+    "model_name": "YOLO11s V2 Hybrid (Exp C)",
+    "type": "High Capacity Benchmark",
+    "architecture": "YOLO11s",
+    "size_mb": 18.28,
+    "sha256": "e6138fb4da0c1858b27fce21baa8fc1164e2e1c5a7d44044701466bd5ae6eead",
+    "mAP50": 0.988,
+    "mAP50_95": 0.7593,
+    "latency_cpu_ms": 203.34,
+    "latency_gpu_ms": 11.0,
+    "class_mapping": {
+      "0": "cylinder",
+      "1": "rectangular_box",
+      "2": "triangular_prism"
+    }
+  }
+}

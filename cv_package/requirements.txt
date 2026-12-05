@@ -1,0 +1,7 @@
+# Tested dependencies for SLAM_KLTN Hybrid CV Module
+torch>=2.0.0            # Tested with 2.10.0+cpu
+torchvision>=0.15.0     # Tested with 0.25.0+cpu
+ultralytics>=8.0.0      # Tested with 8.4.21
+opencv-python>=4.8.0    # Tested with 4.10.0
+numpy>=1.24.0           # Tested with 2.2.5
+Pillow>=9.5.0           # Tested with 11.3.0

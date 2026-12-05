@@ -1,0 +1,38 @@
+# Python & Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.env
+.env.*
+!.env.example
+
+# Frontend (Node / Vite)
+web/node_modules/
+web/dist/
+web/.vite/
+npm-debug.log*
+
+# ROS 2 workspace build artifacts
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+
+# PlatformIO firmware build & test artifacts
+firmware/.pio/
+firmware/include/wifi_secrets.h
+
+# Flight telemetry logs (large .jsonl files)
+logs/*.jsonl
+
+# Claude Code local personal overrides
+.claude/settings.local.json
+
+# OS / IDE / Logs
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

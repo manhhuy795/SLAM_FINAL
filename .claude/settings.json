@@ -1,0 +1,41 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(ssh *)",
+      "Bash(scp *)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./**/.env)",
+      "Read(./**/.env.*)",
+      "Read(./firmware/include/wifi_secrets.h)",
+      "Read(./web/node_modules/**)",
+      "Read(./web/dist/**)",
+      "Read(./web/package-lock.json)",
+      "Read(./web/tests/screenshots/**)",
+      "Read(./weights/**)",
+      "Read(./cv_recognizer/*.pt)",
+      "Read(./cv_recognizer/*.pth)",
+      "Read(./cv_recognizer/*.npz)",
+      "Read(./cv_package/*.pt)",
+      "Read(./cv_package/*.pth)",
+      "Read(./cv_inference/samples/**)",
+      "Read(./maps/*.pgm)",
+      "Read(./maps/*.png)",
+      "Read(./maps/*.data)",
+      "Read(./maps/*.posegraph)",
+      "Read(./logs/**)",
+      "Read(./firmware/.pio/**)",
+      "Read(./web/backend/data/*.db)",
+      "Read(./web/backend/.pytest_cache/**)",
+      "Read(./**/__pycache__/**)",
+      "Read(./ros2_ws/build/**)",
+      "Read(./ros2_ws/install/**)",
+      "Read(./ros2_ws/log/**)",
+      "Edit(./firmware/**)",
+      "Write(./firmware/**)",
+      "Bash(git push*)",
+      "Bash(git reset --hard*)"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+amr_hardware:
+  ros__parameters:
+    wheel_radius: 0.0325
+    wheel_separation: 0.250
+    # Post-gearbox counts per wheel revolution, including quadrature.
+    encoder_ticks_per_revolution: 897.475  # Legacy scalar fallback only.
+    left_encoder_ticks_per_revolution: 899.95
+    right_encoder_ticks_per_revolution: 895.0
+    gear_ratio: 1.0
+    left_encoder_sign: 1
+    right_encoder_sign: -1
+    encoder_counter_bits: 32
+    max_encoder_ticks_per_second: 20000.0
+
+    max_linear_velocity: 0.22
+    max_angular_velocity: 1.15
+    max_wheel_velocity: 0.24  # Safe envelope: 2 * min_wheel_velocity (0.25) > max_wheel_velocity (0.24).
+    min_wheel_velocity: 0.125 # Eliminates firmware stall/overspeed band (0.001..0.124 m/s); inner wheel coasts at 0.0 in tight curves.
+    cmd_vel_timeout: 0.5
+    encoder_timeout: 0.5
+
+    serial_port: /dev/ttyAMA2
+    baudrate: 115200
+    reconnect_interval: 1.0
+    max_malformed_packets: 5
+
+    cmd_vel_topic: /cmd_vel
+    odom_topic: /odom
+    odom_frame: odom
+    base_frame: base_link

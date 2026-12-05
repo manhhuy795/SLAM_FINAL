@@ -1,0 +1,62 @@
+[
+  {
+    "success": true,
+    "image_path": "cv_inference\\samples\\sample_cylinder.png",
+    "predicted_class": "cylinder",
+    "predicted_index": 0,
+    "confidence": 0.8879,
+    "class_probabilities": {
+      "cylinder": 0.8879,
+      "rectangular_box": 0.0905,
+      "triangular_prism": 0.0216
+    },
+    "logits": {
+      "cylinder": 2.327,
+      "rectangular_box": 0.0435,
+      "triangular_prism": -1.3873
+    },
+    "model_version": "v3_3sources_cylinder200",
+    "inference_time_ms": 318.83,
+    "error": null
+  },
+  {
+    "success": true,
+    "image_path": "cv_inference\\samples\\sample_rectangular_box.png",
+    "predicted_class": "rectangular_box",
+    "predicted_index": 1,
+    "confidence": 0.8478,
+    "class_probabilities": {
+      "cylinder": 0.0097,
+      "rectangular_box": 0.8478,
+      "triangular_prism": 0.1425
+    },
+    "logits": {
+      "cylinder": -2.7482,
+      "rectangular_box": 1.7237,
+      "triangular_prism": -0.0595
+    },
+    "model_version": "v3_3sources_cylinder200",
+    "inference_time_ms": 21.56,
+    "error": null
+  },
+  {
+    "success": true,
+    "image_path": "cv_inference\\samples\\sample_triangular_prism.png",
+    "predicted_class": "rectangular_box",
+    "predicted_index": 1,
+    "confidence": 0.8452,
+    "class_probabilities": {
+      "cylinder": 0.0052,
+      "rectangular_box": 0.8452,
+      "triangular_prism": 0.1496
+    },
+    "logits": {
+      "cylinder": -2.9468,
+      "rectangular_box": 2.1428,
+      "triangular_prism": 0.4113
+    },
+    "model_version": "v3_3sources_cylinder200",
+    "inference_time_ms": 18.25,
+    "error": null
+  }
+]

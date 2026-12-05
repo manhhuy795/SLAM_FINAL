@@ -1,0 +1,16 @@
+web_bridge:
+  ros__parameters:
+    backend_url: http://127.0.0.1:8000
+    robot_id: 1
+    map_topic: /map
+    scan_topic: /scan
+    navigation_path_topic: /plan
+    nav2_action_name: /navigate_to_pose
+    navigation_poll_period_sec: 0.2
+    map_frame: map
+    robot_base_frame: base_link
+    pose_publish_period_sec: 0.2
+    heartbeat_period_sec: 0.2
+    scan_stale_sec: 0.5
+    scan_offline_sec: 3.0
+    map_stale_sec: 10.0

@@ -1,0 +1,1244 @@
+import json
+import math
+from threading import Event, RLock
+import time
+
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from geometry_msgs.msg import TransformStamped, Twist
+from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.node import Node
+from rclpy.clock import Clock, ClockType
+from rclpy.executors import ExternalShutdownException
+from rcl_interfaces.msg import SetParametersResult
+from sensor_msgs.msg import Imu
+from std_msgs.msg import Bool, String
+from tf2_ros import TransformBroadcaster
+
+from .kinematics import EncoderOdometry, twist_to_wheel_velocities
+from .protocol import (
+    RECOVERABLE_FAULTS,
+    cfg_command,
+    emergency_stop_command,
+    fault_ack_command,
+    get_diag_command,
+    get_tel_command,
+    parse_calibrated_vel_status,
+    stop_command,
+    velocity_command,
+)
+from .safety import SafetyState
+from .serial_reader import SerialReader
+
+try:
+    import serial
+except ImportError:  # The node stays alive and reports the missing dependency.
+    serial = None
+
+
+def quaternion_from_yaw(yaw: float) -> tuple[float, float]:
+    return math.sin(yaw / 2.0), math.cos(yaw / 2.0)
+
+
+class HardwareBridgeNode(Node):
+    def __init__(self, **kwargs):
+        super().__init__("amr_hardware", **kwargs)
+
+        self.wheel_radius = self._positive("wheel_radius", 0.0325)
+        self.wheel_separation = self._positive("wheel_separation", 0.25)
+        self.ticks_per_revolution = self._positive(
+            "encoder_ticks_per_revolution", 897.475,
+        )
+        self.left_ticks_per_revolution = self._positive(
+            "left_encoder_ticks_per_revolution", self.ticks_per_revolution,
+        )
+        self.right_ticks_per_revolution = self._positive(
+            "right_encoder_ticks_per_revolution", self.ticks_per_revolution,
+        )
+        self.gear_ratio = self._positive("gear_ratio", 1.0)
+        self.counter_bits = int(self.declare_parameter(
+            "encoder_counter_bits", 32,
+        ).value)
+        self.max_ticks_per_second = self._positive(
+            "max_encoder_ticks_per_second", 20000.0,
+        )
+        self.left_encoder_sign = self._encoder_sign("left_encoder_sign", 1)
+        self.right_encoder_sign = self._encoder_sign("right_encoder_sign", -1)
+        self.max_linear_velocity = self._positive(
+            "max_linear_velocity", 0.22,
+        )
+        self.max_angular_velocity = self._positive(
+            "max_angular_velocity", 1.0,
+        )
+        self.max_wheel_velocity = self._positive("max_wheel_velocity", 0.35)
+        self.min_wheel_velocity = max(0.0, float(self.declare_parameter(
+            "min_wheel_velocity", 0.0,
+        ).value))
+        self.cmd_vel_timeout = self._positive("cmd_vel_timeout", 0.5)
+        self.encoder_timeout = self._positive("encoder_timeout", 0.5)
+        self.serial_port = self.declare_parameter(
+            "serial_port", "/dev/ttyAMA2",
+        ).value
+        self.baudrate = int(self.declare_parameter(
+            "baudrate", 115200,
+        ).value)
+        self.calibrated_vel = self.declare_parameter("calibrated_vel",False).value
+        self._cal_gate = "IDLE"
+        self._cal_query = None
+        self._cal_query_time = 0.0
+        self._cal_status = {}
+        self.reconnect_interval = self._positive(
+            "reconnect_interval", 1.0,
+        )
+        self.max_malformed_packets = int(self.declare_parameter(
+            "max_malformed_packets", 5,
+        ).value)
+        self.cmd_vel_topic = self.declare_parameter(
+            "cmd_vel_topic", "/cmd_vel",
+        ).value
+        self.odom_topic = self.declare_parameter(
+            "odom_topic", "/odom",
+        ).value
+        self.odom_frame = self.declare_parameter(
+            "odom_frame", "odom",
+        ).value
+        self.base_frame = self.declare_parameter(
+            "base_frame", "base_link",
+        ).value
+        self.enable_imu = bool(self.declare_parameter("enable_imu", True).value)
+        self.imu_topic = self.declare_parameter("imu_topic", "/imu/data").value
+        self.imu_frame = self.declare_parameter("imu_frame", "base_link").value
+        self.imu_yaw_sign = self._encoder_sign("imu_yaw_sign", 1)
+        self.publish_odom_tf = bool(self.declare_parameter("publish_odom_tf", True).value)
+        if not 2 <= self.counter_bits <= 32 or self.max_malformed_packets < 1:
+            raise ValueError(
+                "encoder_counter_bits must be 2..32 and "
+                "max_malformed_packets must be >= 1"
+            )
+        if self.baudrate <= 0 or not self.serial_port:
+            raise ValueError("baudrate must be positive and serial_port nonempty")
+        if not self.odom_frame or not self.base_frame or self.odom_frame == self.base_frame:
+            raise ValueError("odom_frame and base_frame must be distinct and nonempty")
+
+        self.odometry = EncoderOdometry(
+            self.wheel_radius,
+            self.wheel_separation,
+            self.left_ticks_per_revolution,
+            self.gear_ratio,
+            self.counter_bits,
+            self.max_ticks_per_second,
+            self.left_encoder_sign,
+            self.right_encoder_sign,
+            right_ticks_per_revolution=self.right_ticks_per_revolution,
+        )
+        self.safety = SafetyState(min(.5,self.cmd_vel_timeout) if self.calibrated_vel else self.cmd_vel_timeout)
+        self._serial_lock = RLock()
+        self._shutting_down = False
+        self.shutdown_estop_sent = False
+        self._reader_fault_event = Event()
+        self._reader_fault_reason = ""
+        self.reader = None
+        self.connection = None
+        self.connection_error = ""
+        self.fault_reason = "startup: clear emergency stop after encoder is online"
+        self.last_packet = None
+        self.sequence = 0
+        self.malformed_packets = 0
+        self.malformed_total = 0
+        self.nack_total = 0
+        self.last_nack_seq = None
+        self.last_nack_code = "NONE"
+        self.firmware_estop = True
+        self.firmware_estop_confirmed = False
+        self.firmware_fault = "UNKNOWN"
+        self._estop_release_pending = False
+        self._diag_query = None
+        self._diag_query_time = 0.0
+        self._fault_ack_pending = None
+        self._fault_ack_seq = None
+        self._fault_ack_time = 0.0
+        self.tel_poll_interval = 0.2
+        self.tel_query_timeout = 0.4
+        self._tel_query = None
+        self._tel_query_time = 0.0
+        self._tel_last_received_time = None
+        self._tel_last_seq = None
+        self.tel_samples_total = 0
+        self.tel_stale_total = 0
+        self.tel_timeout_total = 0
+        self.last_telemetry = None
+        self._last_wheel_deltas = (0, 0)
+        self._raw_wheel_mps = (0.0, 0.0)
+        self._est_wheel_mps = (0.0, 0.0)
+        self.startup_rejected_total = 0
+        self._startup_logged = 0
+        self.encoder_timeout_total = 0
+        self.sequence_gap_total = 0
+        self.boot_change_total = 0
+        self.max_serial_callback_gap_ms = 0.0
+        self.max_packet_backlog = 0
+        self.last_fault_time = None
+        self.last_encoder_time = None
+        self.left_count = 0
+        self.right_count = 0
+        self.left_target = 0.0
+        self.right_target = 0.0
+
+        self.odom_publisher = self.create_publisher(
+            Odometry, self.odom_topic, 20,
+        )
+        self.imu_publisher = self.create_publisher(
+            Imu, self.imu_topic, 20,
+        )
+        self.status_publisher = self.create_publisher(
+            DiagnosticArray, "/hardware/status", 10,
+        )
+        self.telemetry_publisher = self.create_publisher(
+            String, "/hardware/motor_telemetry", 20,
+        )
+        self.tf_broadcaster = TransformBroadcaster(self)
+        self.create_subscription(
+            Twist, self.cmd_vel_topic, self._on_cmd_vel, 1,
+        )
+        self.create_subscription(
+            Bool, "/hardware/emergency_stop", self._on_emergency_stop, 10,
+        )
+        self.create_subscription(
+            String, "/hardware/acknowledge_fault", self._on_acknowledge_fault, 10,
+        )
+        # Safety must keep ticking even if someone sets use_sim_time with no /clock.
+        wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.create_timer(0.02, self._read_serial, clock=wall_clock)
+        self.create_timer(0.05, self._watchdog, clock=wall_clock)
+        self.create_timer(self.reconnect_interval, self._connect, clock=wall_clock)
+        self.create_timer(0.5, self._publish_status, clock=wall_clock)
+        self.add_on_set_parameters_callback(lambda params: SetParametersResult(
+            successful=False, reason="Hardware parameters require a node restart",
+        ))
+        self._connect()
+
+    def _positive(self, name, default):
+        value = float(self.declare_parameter(name, default).value)
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"{name} must be finite and positive")
+        return value
+
+    def _encoder_sign(self, name, default=1):
+        value = self.declare_parameter(name, default).value
+        if type(value) is not int or value not in (-1, 1):
+            raise ValueError(f"{name} must be -1 or 1")
+        return value
+
+    def _next_sequence(self):
+        with self._serial_lock:
+            self.sequence = (self.sequence + 1) & 0xFFFFFFFF
+            return self.sequence
+
+    def _connect(self):
+        if self._shutting_down or self.connection is not None or serial is None:
+            return
+        try:
+            self.connection = serial.Serial(
+                self.serial_port,
+                self.baudrate,
+                timeout=0.05,
+                write_timeout=0.1,
+                exclusive=True,
+            )
+            self.connection.reset_input_buffer()
+            self.connection_error = ""
+            self._reader_fault_event.clear()
+            self._reader_fault_reason = ""
+            self.last_packet = None
+            self.last_encoder_time = None
+            self.malformed_packets = 0
+            self.odometry.reset_encoder_reference()
+            self.safety.set_emergency_stop(True)
+            self._reset_calibrated_vel()
+            self._cal_status={}
+            self.firmware_estop = True
+            self.firmware_fault = "UNKNOWN"
+            self._estop_release_pending = False
+            self._diag_query = None
+            self._fault_ack_pending = None
+            self._fault_ack_seq = None
+            self._tel_query = None
+            self._tel_query_time = 0.0
+            self._tel_last_received_time = None
+            self._tel_last_seq = None
+            self.last_telemetry = None
+            self._last_wheel_deltas = (0, 0)
+            self._raw_wheel_mps = (0.0, 0.0)
+            self._est_wheel_mps = (0.0, 0.0)
+            self.fault_reason = "connected: clear emergency stop after encoder is online"
+            self.left_target = self.right_target = 0.0
+            self._write(stop_command(self._next_sequence()))
+            self._write(emergency_stop_command(
+                self._next_sequence(), self.safety.emergency_stop,
+            ))
+            if self.enable_imu:
+                self._write(cfg_command(self._next_sequence(), "IMU", 1))
+            if self.connection is None:
+                return
+            connection = self.connection
+            self.reader = SerialReader(
+                connection, self.counter_bits, self.max_malformed_packets,
+                self.encoder_timeout,
+                lambda reason: self._reader_fault(connection, reason),
+                calibrated_status=self.calibrated_vel,
+            )
+            self.reader.start()
+            if not self.calibrated_vel:
+                self._query_firmware_diag(time.monotonic())
+            self.get_logger().info(
+                f"Connected to {self.serial_port} at {self.baudrate} baud"
+            )
+        except Exception as error:
+            if self.connection is not None:
+                self._disconnect(error)
+            message = str(error)
+            if message != self.connection_error:
+                self.get_logger().warning(
+                    f"Serial connection unavailable: {message}"
+                )
+            self.connection_error = message
+
+    def _disconnect(self, reason):
+        self.safety.set_emergency_stop(True)
+        self._reset_calibrated_vel()
+        self._cal_status={}
+        self.firmware_estop = True
+        self.firmware_estop_confirmed = False
+        self.firmware_fault = "UNKNOWN"
+        self._estop_release_pending = False
+        self._diag_query = None
+        self._fault_ack_pending = None
+        self._fault_ack_seq = None
+        self._tel_query = None
+        self._tel_query_time = 0.0
+        self._tel_last_received_time = None
+        self._tel_last_seq = None
+        self.last_telemetry = None
+        self._last_wheel_deltas = (0, 0)
+        self._raw_wheel_mps = (0.0, 0.0)
+        self._est_wheel_mps = (0.0, 0.0)
+        reader, self.reader = self.reader, None
+        if reader is not None:
+            reader.stop()
+            self.malformed_packets = reader.malformed_consecutive
+            self.malformed_total += reader.malformed_total
+            self.startup_rejected_total += reader.startup_rejected_total
+            self.boot_change_total += reader.startup_boot_change_total
+            self.max_serial_callback_gap_ms = max(
+                self.max_serial_callback_gap_ms, reader.max_serial_callback_gap_ms)
+            self.max_packet_backlog = max(self.max_packet_backlog, reader.max_packet_backlog)
+        with self._serial_lock:
+            connection, self.connection = self.connection, None
+            if connection is not None:
+                for command in (stop_command(self._next_sequence()),
+                                emergency_stop_command(self._next_sequence(), True)):
+                    if not getattr(connection, "is_open", True):
+                        break
+                    try:
+                        connection.write(command.encode("ascii"))
+                    except Exception:
+                        continue
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+        self._reader_fault_event.clear()
+        self.connection_error = str(reason)
+        self.last_encoder_time = None
+        self.last_packet = None
+        self.odometry.reset_encoder_reference()
+        self.safety.set_emergency_stop(True)
+        self.last_fault_time = time.time()
+        self.fault_reason = f"serial disconnected: {reason}; clear required after reconnect"
+        self.left_target = self.right_target = 0.0
+        self.safety.motion_command_active = False
+        self.get_logger().error(f"Serial disconnected: {reason}")
+
+    def _reader_fault(self, connection, reason):
+        with self._serial_lock:
+            if connection is self.connection:
+                self._reader_fault_reason = reason
+                self._reader_fault_event.set()
+                self.safety.set_emergency_stop(True)
+                self.left_target = self.right_target = 0.0
+                for command in (stop_command(self._next_sequence()),
+                                emergency_stop_command(self._next_sequence(), True)):
+                    if not getattr(connection, "is_open", True):
+                        break
+                    try:
+                        connection.write(command.encode("ascii"))
+                    except Exception:
+                        continue
+
+    def _handle_reader_fault(self):
+        if not self._reader_fault_event.is_set():
+            return False
+        reason = self._reader_fault_reason
+        self._fault(reason)
+        if self.connection is not None:
+            self._disconnect(reason)
+        return True
+
+    def _write(self, line):
+        if self.connection is None:
+            return False
+        try:
+            with self._serial_lock:
+                if self.connection is None:
+                    return False
+                if ((self._shutting_down or self._reader_fault_event.is_set())
+                        and (line.startswith(("VEL,", "FAULT_ACK,"))
+                             or line.startswith("ESTOP,") and line.endswith((",0\n",",0,PROD\n")))):
+                    return False
+                data = line.encode("ascii")
+                if self.connection.write(data) != len(data):
+                    raise OSError("short serial write")
+            return True
+        except Exception as error:
+            self._disconnect(error)
+            return False
+
+    def _reset_calibrated_vel(self):
+        self._cal_gate="IDLE"
+        self._cal_query=None
+
+    def _query_calibrated_vel(self, now):
+        sequence=self._next_sequence()
+        self._cal_query=str(sequence)
+        self._cal_query_time=now
+        self._write(f"GET,{sequence},CAL_VEL\n")
+
+    def _on_calibrated_status(self, fields):
+        if len(fields)<2:return
+        if fields[0]=="NACK":
+            self.nack_total += 1
+            self.last_nack_seq = int(fields[1]) if fields[1].isdigit() else None
+            self.last_nack_code = fields[2] if len(fields) > 2 else "UNKNOWN"
+            self.firmware_estop = True
+            if self.last_nack_code not in ("NONE", "ESTOP_ACTIVE"):
+                self.firmware_fault = self.last_nack_code
+            if not self.safety.emergency_stop:
+                self._fault("calibrated VEL rejected: "+",".join(fields))
+            if fields[1]==self._cal_query:self._cal_query=None
+            return
+        if fields[1]!=self._cal_query:return
+        self._cal_query=None
+        try:
+            self._cal_status=parse_calibrated_vel_status(fields)
+        except ValueError as error:
+            if not self.safety.emergency_stop:self._fault(str(error))
+            return
+        self.firmware_estop = self._cal_status["firmware_estop"] != "0"
+        self.firmware_fault = self._cal_status["firmware_fault"]
+        if self.safety.emergency_stop:return
+        state=self._cal_status["firmware_vel_state"]
+        if self._cal_gate!="IDLE":
+            if (state not in ("READY","ACTIVE") or self._cal_status["firmware_estop"]!="0" or
+                    self._cal_status["firmware_fault"]!="NONE"):
+                self._fault("firmware calibrated VEL: "+self._cal_status["firmware_fault"])
+            elif self._cal_gate=="PENDING" and state=="READY":
+                self._cal_gate="READY"
+
+    def _query_firmware_diag(self, now):
+        sequence = self._next_sequence()
+        self._diag_query = str(sequence)
+        self._diag_query_time = now
+        self._write(get_diag_command(sequence))
+
+    def _query_firmware_tel(self, now):
+        if self._tel_query is not None:
+            return
+        sequence = self._next_sequence()
+        self._tel_query = str(sequence)
+        self._tel_query_time = now
+        self._write(get_tel_command(sequence))
+
+    def _on_telemetry_status(self, status):
+        seq = status.get("sequence")
+        seq_str = str(seq) if seq is not None else None
+        if self._tel_query is None or seq_str != self._tel_query:
+            self.tel_stale_total += 1
+            self.get_logger().warning(
+                f"Ignoring stale or unmatched TEL status "
+                f"(seq={seq_str}, expected_seq={self._tel_query})"
+            )
+            return
+        if self._tel_last_seq is not None:
+            delta_seq = (seq - self._tel_last_seq) & 0xFFFFFFFF
+            if not 0 < delta_seq < 0x80000000:
+                self.tel_stale_total += 1
+                self._tel_query = None
+                self.get_logger().warning(
+                    f"Ignoring out-of-order TEL sequence {seq} (last={self._tel_last_seq})"
+                )
+                return
+        current_boot_id = self.last_packet.boot_id if self.last_packet is not None else None
+        if (
+            self.last_telemetry is not None
+            and current_boot_id is not None
+            and self.last_telemetry.get("boot_id") == current_boot_id
+        ):
+            delta_ts = (status["timestamp_ms"] - self.last_telemetry["timestamp_ms"]) & 0xFFFFFFFF
+            if delta_ts >= 0x80000000:
+                self.tel_stale_total += 1
+                self._tel_query = None
+                self.get_logger().warning(
+                    f"Ignoring stale TEL timestamp {status['timestamp_ms']} < {self.last_telemetry['timestamp_ms']}"
+                )
+                return
+
+        self._tel_query = None
+        now = time.monotonic()
+        self._tel_last_received_time = now
+        self._tel_last_seq = seq
+        self.tel_samples_total += 1
+
+        # TEL must NEVER substitute for DIAG or FAULT_ACK confirmation (never release ESTOP
+        # and never clear UNKNOWN connect state). However, if the node is currently armed
+        # and TEL reports firmware ESTOP or fault, trip safety immediately.
+        if not self.safety.emergency_stop and (
+            status["firmware_estop"] or status["firmware_fault"] != "NONE"
+        ):
+            self.firmware_estop = True
+            self.firmware_fault = status["firmware_fault"]
+            self._fault(
+                f"firmware TEL reported ESTOP/fault active "
+                f"(estop={int(status['firmware_estop'])}, fault={status['firmware_fault']})"
+            )
+
+        sample = {
+            "sequence": status["sequence"],
+            "timestamp_ms": status["timestamp_ms"],
+            "host_time_s": round(time.time(), 6),
+            "monotonic_s": round(now, 6),
+            "boot_id": current_boot_id,
+            "left_target_mps": status["left_target_mps"],
+            "right_target_mps": status["right_target_mps"],
+            "left_measured_mps": status["left_measured_mps"],
+            "right_measured_mps": status["right_measured_mps"],
+            "left_raw_mps": status["left_raw_mps"],
+            "right_raw_mps": status["right_raw_mps"],
+            "left_pwm": status["left_pwm"],
+            "right_pwm": status["right_pwm"],
+            "left_delta": status["left_delta"],
+            "right_delta": status["right_delta"],
+            "vin": status["vin"],
+            "i2c_error": status["i2c_error"],
+            "firmware_estop": bool(status["firmware_estop"]),
+            "firmware_fault": status["firmware_fault"],
+            "emergency_stop": bool(self.safety.emergency_stop),
+            "left_encoder_count": self.left_count,
+            "right_encoder_count": self.right_count,
+        }
+        self.last_telemetry = sample
+        self.telemetry_publisher.publish(
+            String(data=json.dumps(sample, separators=(",", ":")))
+        )
+
+    def _on_nack(self, nack):
+        self.nack_total += 1
+        self.last_nack_seq = nack.sequence
+        self.last_nack_code = nack.reject_code
+        self._estop_release_pending = False
+        self._diag_query = None
+        self._fault_ack_pending = None
+        self._fault_ack_seq = None
+        self._tel_query = None
+        self.firmware_estop = True
+        if nack.reject_code not in ("NONE", "ESTOP_ACTIVE"):
+            self.firmware_fault = nack.reject_code
+        self._fault(f"firmware NACK seq={nack.sequence}: {nack.reject_code}")
+
+    def _on_firmware_status(self, status):
+        kind = status.get("kind")
+        if kind == "ACK_FAULT_ACK":
+            seq_str = str(status.get("sequence")) if status.get("sequence") is not None else None
+            if (
+                self._fault_ack_pending is None
+                or self._fault_ack_seq is None
+                or status.get("acknowledged_fault") != self._fault_ack_pending
+                or seq_str != self._fault_ack_seq
+            ):
+                self.get_logger().warning(
+                    f"Ignoring stale or unmatched ACK_FAULT_ACK "
+                    f"(seq={seq_str}, fault={status.get('acknowledged_fault')}, "
+                    f"expected_seq={self._fault_ack_seq}, expected_fault={self._fault_ack_pending})"
+                )
+                return
+            self._fault_ack_pending = None
+            self._fault_ack_seq = None
+            self.firmware_fault = "NONE"
+            self.firmware_estop = True
+            self._estop_release_pending = False
+            self.safety.set_emergency_stop(True)
+            self.fault_reason = (
+                f"fault {status['acknowledged_fault']} acknowledged (ESTOP=1); "
+                "clear emergency stop to arm"
+            )
+            self.get_logger().warning(self.fault_reason)
+            return
+
+        if kind == "TEL":
+            self._on_telemetry_status(status)
+            return
+
+        seq_str = str(status.get("sequence")) if status.get("sequence") is not None else None
+        if kind != "DIAG" or self._diag_query is None or seq_str != self._diag_query:
+            self.get_logger().warning(
+                f"Ignoring stale or unmatched {kind} status "
+                f"(seq={seq_str}, expected_seq={self._diag_query})"
+            )
+            return
+
+        prev_fault = self.firmware_fault
+        self._diag_query = None
+        self.firmware_estop = bool(status["firmware_estop"])
+        self.firmware_fault = status["firmware_fault"]
+        reject_code = status.get("last_reject_code")
+        if reject_code and reject_code != "NONE":
+            self.last_nack_code = reject_code
+            if status.get("last_reject_seq") is not None:
+                self.last_nack_seq = status["last_reject_seq"]
+
+        if self._estop_release_pending:
+            if not self.firmware_estop and self.firmware_fault == "NONE":
+                self._estop_release_pending = False
+                self.firmware_estop_confirmed = True
+                self.safety.set_emergency_stop(False)
+                self.fault_reason = ""
+                self.get_logger().warning(
+                    "Firmware ESTOP release confirmed (estop=0, fault=NONE); "
+                    "waiting for a new cmd_vel"
+                )
+            else:
+                self._estop_release_pending = False
+                self.firmware_estop_confirmed = True
+                self.safety.set_emergency_stop(True)
+                self._fault(
+                    f"firmware ESTOP/fault active "
+                    f"(estop={int(self.firmware_estop)}, fault={self.firmware_fault})"
+                )
+            return
+
+        if self.safety.emergency_stop:
+            if self.firmware_estop:
+                self.firmware_estop_confirmed = True
+                if self.firmware_fault not in ("NONE", "STARTUP_ESTOP"):
+                    self.fault_reason = (
+                        f"firmware fault active on connect ({self.firmware_fault}); "
+                        "manual acknowledgment required while stopped"
+                    )
+                    if self.firmware_fault != prev_fault:
+                        self.get_logger().error(self.fault_reason)
+            else:
+                self.firmware_estop_confirmed = False
+                self._fault("firmware reported ESTOP inactive when emergency stop was asserted")
+            return
+
+        # Node was armed (safety.emergency_stop is False)
+        if self.firmware_estop or self.firmware_fault != "NONE":
+            self.firmware_estop_confirmed = True
+            self._fault(
+                f"firmware ESTOP/fault active "
+                f"(estop={int(self.firmware_estop)}, fault={self.firmware_fault})"
+            )
+        else:
+            self.firmware_estop_confirmed = True
+
+    def request_fault_ack(self, fault_name: str) -> bool:
+        if self._shutting_down:
+            return False
+        token = (fault_name or "").strip()
+        if token not in RECOVERABLE_FAULTS:
+            self._fault(f"unsupported manual fault acknowledgment: {token or 'EMPTY'}")
+            return False
+        if self._fault_ack_pending == token:
+            return True  # Idempotent: do not interrupt active 250 ms quiet window.
+        now = time.monotonic()
+        if self._reader_fault_event.is_set() or not self._encoder_online(now) or self.last_packet is None:
+            self._fault("cannot acknowledge fault without fresh encoder feedback")
+            return False
+        if (not self.safety.emergency_stop or self._estop_release_pending
+                or self.safety.motion_command_active
+                or self.left_target != 0.0 or self.right_target != 0.0):
+            self._fault("cannot acknowledge fault while emergency stop is not latched and stopped")
+            return False
+        if self._last_wheel_deltas != (0, 0):
+            self._fault("cannot acknowledge fault while encoder indicates wheel motion")
+            return False
+        if self.firmware_fault not in (token, "UNKNOWN"):
+            self._fault(
+                f"cannot acknowledge fault {token}: active firmware_fault={self.firmware_fault}"
+            )
+            return False
+        with self._serial_lock:
+            self._send_stop()
+            self._write(emergency_stop_command(self._next_sequence(), True))
+            ack_seq = self._next_sequence()
+            if not self._write(fault_ack_command(ack_seq, token)):
+                return False
+            self._fault_ack_pending = token
+            self._fault_ack_seq = str(ack_seq)
+            self._fault_ack_time = now
+            self.fault_reason = f"waiting for firmware FAULT_ACK confirmation ({token})"
+            self.get_logger().warning(
+                f"Sent manual FAULT_ACK for {token} (seq={ack_seq}) while stopped and stationary"
+            )
+            return True
+
+    def _on_acknowledge_fault(self, message):
+        self.request_fault_ack(getattr(message, "data", ""))
+
+    def _send_stop(self):
+        if self.calibrated_vel:
+            self._reset_calibrated_vel()
+            self.safety.set_emergency_stop(True)
+        self.left_target = self.right_target = 0.0
+        self.safety.motion_command_active = False
+        if self._shutting_down:
+            return
+        self._write(stop_command(self._next_sequence()))
+
+    def _on_cmd_vel(self, message):
+        if self._shutting_down:
+            self.safety.set_emergency_stop(True)
+            self._reset_calibrated_vel()
+            self.left_target = self.right_target = 0.0
+            self.safety.motion_command_active = False
+            return
+        now = time.monotonic()
+        if self.connection is None or self._reader_fault_event.is_set() or not self._encoder_online(now):
+            self._send_stop()
+            return
+        if not all(math.isfinite(v) for v in (message.linear.x, message.angular.z)):
+            self._fault("non-finite cmd_vel")
+            return
+        with self._serial_lock:
+            if self._shutting_down:
+                self.safety.set_emergency_stop(True)
+                self._reset_calibrated_vel()
+                self.left_target = self.right_target = 0.0
+                self.safety.motion_command_active = False
+                return
+            if self.calibrated_vel:
+                if self.safety.emergency_stop:return
+                if self.safety.consume_timeout(now):
+                    self._send_stop();return
+                if message.linear.x==0 and message.angular.z==0:
+                    self._send_stop();return
+                if message.linear.x!=.10 or message.angular.z!=0:
+                    self._fault("calibrated VEL only accepts forward 0.10 m/s");return
+                if not self.safety.accept_command(now):return
+                if self._cal_gate=="IDLE":
+                    self._cal_gate="PENDING"
+                    if self._write(emergency_stop_command(self._next_sequence(),False,calibrated_vel=True)):
+                        self._query_calibrated_vel(now)
+                elif self._cal_gate in ("READY","ACTIVE"):
+                    self.left_target=self.right_target=.10
+                    if self._write(velocity_command(self._next_sequence(),.10,.10)):
+                        self._cal_gate="ACTIVE"
+                return
+            if (self.safety.emergency_stop or self._estop_release_pending
+                    or self.firmware_estop or self.firmware_fault != "NONE"
+                    or not self.safety.accept_command(now)):
+                if self._fault_ack_pending is not None:
+                    # Never emit STOP over serial during the 250 ms FAULT_ACK quiet window.
+                    self.left_target = self.right_target = 0.0
+                    self.safety.motion_command_active = False
+                    return
+                if (self.safety.motion_command_active
+                        or self.left_target != 0.0 or self.right_target != 0.0):
+                    self._send_stop()
+                return
+            left_target, right_target = twist_to_wheel_velocities(
+                message.linear.x,
+                message.angular.z,
+                self.wheel_separation,
+                self.max_linear_velocity,
+                self.max_angular_velocity,
+                self.max_wheel_velocity,
+            )
+            min_w = getattr(self, "min_wheel_velocity", 0.0)
+            if min_w > 0.0:
+                spin_floor = min(self.max_wheel_velocity, max(min_w, 0.125))
+                if (
+                    abs(message.linear.x) < 0.02
+                    and abs(message.angular.z) >= 0.15
+                    and left_target * right_target < 0.0
+                ):
+                    if abs(left_target) < spin_floor:
+                        left_target = math.copysign(spin_floor, left_target)
+                    if abs(right_target) < spin_floor:
+                        right_target = math.copysign(spin_floor, right_target)
+                else:
+                    if abs(left_target) < min_w:
+                        left_target = 0.0
+                    if abs(right_target) < min_w:
+                        right_target = 0.0
+            # Firmware envelope guard:
+            # 1) Coast-down (PWM=0) if measured speed > max(0.11, 1.45*|target|) to prevent
+            #    non-ackable LEFT/RIGHT_OVERSPEED (measured > 2*|target| for 180 ms).
+            # 2) Zero-crossing coast (PWM=0) if wheel is rolling opposite to target (< -0.015 m/s)
+            #    to prevent non-ackable LEFT/RIGHT_ENCODER_SIGN (400 ms) and REVERSAL_NOT_STOPPED.
+            if self.last_encoder_time is not None and now - self.last_encoder_time <= 0.25:
+                raw_l, raw_r = self._raw_wheel_mps
+                est_l, est_r = self._est_wheel_mps
+                if abs(left_target) > 0.001:
+                    s_l = 1.0 if left_target > 0.0 else -1.0
+                    if (
+                        max(raw_l * s_l, est_l * s_l) > max(0.11, 1.45 * abs(left_target))
+                        or min(raw_l * s_l, est_l * s_l) < -0.015
+                    ):
+                        left_target = 0.0
+                if abs(right_target) > 0.001:
+                    s_r = 1.0 if right_target > 0.0 else -1.0
+                    if (
+                        max(raw_r * s_r, est_r * s_r) > max(0.11, 1.45 * abs(right_target))
+                        or min(raw_r * s_r, est_r * s_r) < -0.015
+                    ):
+                        right_target = 0.0
+            self.left_target, self.right_target = left_target, right_target
+            self._write(velocity_command(
+                self._next_sequence(), self.left_target, self.right_target,
+            ))
+
+    def _on_emergency_stop(self, message):
+        if self._shutting_down:
+            self.safety.set_emergency_stop(True)
+            self._reset_calibrated_vel()
+            self.left_target = self.right_target = 0.0
+            return
+        active = bool(message.data)
+        if not active and (self._reader_fault_event.is_set() or not self._encoder_online(time.monotonic())):
+            self._fault("cannot clear emergency stop without fresh encoder feedback")
+            return
+        if self.calibrated_vel and not active:
+            if self.safety.emergency_stop:
+                self.safety.set_emergency_stop(False)
+                self.fault_reason="waiting for a fresh forward 0.10 m/s command"
+            return  # Release firmware ESTOP atomically with production opt-in on fresh command.
+        if not active:
+            if self._fault_ack_pending is not None:
+                self.get_logger().warning(
+                    "Ignoring ESTOP release while FAULT_ACK is pending"
+                )
+                return
+            self._send_stop()
+            self.safety.set_emergency_stop(True)
+            self._estop_release_pending = True
+            self.fault_reason = "waiting for firmware ESTOP release confirmation"
+            if self._write(emergency_stop_command(self._next_sequence(), False)):
+                self._query_firmware_diag(time.monotonic())
+            if self._reader_fault_event.is_set():
+                self._estop_release_pending = False
+                self.safety.set_emergency_stop(True)
+                return
+            self.get_logger().info(
+                "Requested firmware ESTOP release; waiting for DIAG confirmation"
+            )
+            return
+        self._estop_release_pending = False
+        self._diag_query = None
+        self.firmware_estop_confirmed = False
+        self._send_stop()
+        self.safety.set_emergency_stop(True)
+        self.fault_reason = "operator emergency stop"
+        if self._write(emergency_stop_command(self._next_sequence(), True)):
+            self._query_firmware_diag(time.monotonic())
+        if self._reader_fault_event.is_set():
+            self.safety.set_emergency_stop(True)
+            return
+        self.get_logger().error("Software emergency stop active")
+
+    def _watchdog(self):
+        if self._shutting_down or self._handle_reader_fault():
+            return
+        now = time.monotonic()
+        if self.last_encoder_time is not None and not self._encoder_online(now):
+            self.last_encoder_time = None
+            self.odometry.reset_encoder_reference()
+            self._fault("encoder timeout")
+            if self.connection is not None:
+                self._disconnect("encoder timeout")
+            return
+        timed_out_cmd = self.safety.consume_timeout(now)
+        if timed_out_cmd:
+            self.get_logger().warning("cmd_vel timeout; stopping motors")
+            self._send_stop()
+        if not self.calibrated_vel and self._encoder_online(now):
+            if self._diag_query is not None and now - self._diag_query_time >= 0.3:
+                self._diag_query = None
+                self.firmware_estop_confirmed = False
+                if self._estop_release_pending or not self.safety.emergency_stop:
+                    self._estop_release_pending = False
+                    self._fault("firmware ESTOP status confirmation timeout")
+                elif self.firmware_fault == "UNKNOWN":
+                    self.fault_reason = "firmware DIAG status unconfirmed (UNKNOWN); VEL locked"
+                else:
+                    self.fault_reason = "firmware DIAG confirmation timeout"
+            if self._fault_ack_pending is not None and now - self._fault_ack_time >= 0.8:
+                pending = self._fault_ack_pending
+                self._fault_ack_pending = None
+                self._fault_ack_seq = None
+                self._fault(f"firmware FAULT_ACK confirmation timeout ({pending})")
+            if self._tel_query is not None and now - self._tel_query_time >= self.tel_query_timeout:
+                self._tel_query = None
+                self.tel_timeout_total += 1
+            if (
+                not timed_out_cmd
+                and self.firmware_fault != "UNKNOWN"
+                and self._tel_query is None
+                and self._diag_query is None
+                and not self._estop_release_pending
+                and self._fault_ack_pending is None
+                and now - self._tel_query_time >= self.tel_poll_interval
+            ):
+                self._query_firmware_tel(now)
+        if self.calibrated_vel and self._encoder_online(now):
+            if self._cal_query is not None and now-self._cal_query_time>=.3:
+                self._cal_query=None
+                if not self.safety.emergency_stop:self._fault("calibrated VEL status timeout")
+            if self._cal_query is None and now-self._cal_query_time>=.2:
+                self._query_calibrated_vel(now)
+
+    def _encoder_online(self, now):
+        received = self.reader.last_valid_time if self.reader is not None else None
+        return (
+            self.connection is not None and not self._reader_fault_event.is_set()
+            and received is not None and now - received <= self.encoder_timeout
+        )
+
+    def _fault(self, reason):
+        if reason == "encoder timeout":
+            self.encoder_timeout_total += 1
+        self.last_fault_time = time.time()
+        self._estop_release_pending = False
+        self._diag_query = None
+        self._fault_ack_pending = None
+        self._fault_ack_seq = None
+        self._tel_query = None
+        self.firmware_estop_confirmed = False
+        self.safety.set_emergency_stop(True)
+        self.fault_reason = reason
+        self._send_stop()
+        if self._write(emergency_stop_command(self._next_sequence(), True)):
+            self._query_firmware_diag(time.monotonic())
+        self.get_logger().error(reason)
+
+    def _read_serial(self):
+        if self._shutting_down or self._handle_reader_fault() or self.connection is None or self.reader is None:
+            return
+        latest = None
+        fault_this_batch = False
+        for event in self.reader.drain():
+            if event.kind == "startup_reject":
+                if self._startup_logged < 3:
+                    self.get_logger().warning(f"Rejected startup serial line: {event.value}")
+                    self._startup_logged += 1
+                continue
+            if event.kind == "malformed":
+                self.get_logger().warning(f"Malformed serial packet: {event.value}")
+                continue
+            if event.kind == "nack":
+                self._on_nack(event.value)
+                if self.reader is None:
+                    return
+                continue
+            if event.kind == "firmware_status":
+                self._on_firmware_status(event.value)
+                if self.reader is None:
+                    return
+                continue
+            if event.kind == "calibrated_status":
+                self._on_calibrated_status(event.value)
+                if self.reader is None:return
+                continue
+            if event.kind == "imu":
+                self._publish_imu(event.value)
+                continue
+            packet = event.value
+            if self.last_packet is not None:
+                if packet.boot_id != self.last_packet.boot_id:
+                    self.boot_change_total += 1
+                    self._fault("ESP32 reset detected")
+                    if self.reader is None:
+                        return
+                    self.odometry.reset_encoder_reference()
+                    fault_this_batch = True
+                else:
+                    delta_seq = (packet.sequence - self.last_packet.sequence) & 0xFFFFFFFF
+                    if not 0 < delta_seq < 0x80000000:
+                        continue
+                    self.sequence_gap_total += delta_seq - 1
+            self.last_packet = packet
+            self.left_count = packet.left_count
+            self.right_count = packet.right_count
+            try:
+                update = self.odometry.update(
+                    packet.left_count, packet.right_count, packet.timestamp_ms,
+                )
+            except ValueError as error:
+                self.last_encoder_time = None
+                self._fault(str(error))
+                if self.reader is None:
+                    return
+                fault_this_batch = True
+                continue
+            self.last_encoder_time = event.received_ns / 1_000_000_000
+            if update is not None:
+                self._last_wheel_deltas = (update.delta_left, update.delta_right)
+                half_track = 0.5 * self.wheel_separation
+                raw_l = update.linear_velocity - half_track * update.angular_velocity
+                raw_r = update.linear_velocity + half_track * update.angular_velocity
+                self._raw_wheel_mps = (raw_l, raw_r)
+                est_l, est_r = self._est_wheel_mps
+                a_l = 0.55 if abs(raw_l) > abs(est_l) else 0.18
+                a_r = 0.55 if abs(raw_r) > abs(est_r) else 0.18
+                self._est_wheel_mps = (
+                    est_l + a_l * (raw_l - est_l),
+                    est_r + a_r * (raw_r - est_r),
+                )
+                latest = (update, event.received_ns)
+            else:
+                self._last_wheel_deltas = (0, 0)
+                self._raw_wheel_mps = (0.0, 0.0)
+                self._est_wheel_mps = (0.0, 0.0)
+        self.malformed_packets = self.reader.malformed_consecutive
+        if self._handle_reader_fault():
+            return
+        if (not fault_this_batch and not self._reader_fault_event.is_set() and latest is not None
+                and time.monotonic_ns() - latest[1] <= self.encoder_timeout * 1_000_000_000):
+            self._publish_odometry(*latest)
+
+    def _publish_odometry(self, update, received_ns=None):
+        stamp = self.get_clock().now().to_msg()
+        if received_ns is not None:
+            # MCU uptime gives wheel delta time, not an absolute ROS clock.
+            stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+            stamp_ns = max(0, stamp_ns - max(0, time.monotonic_ns() - received_ns))
+            stamp.sec, stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
+        z, w = quaternion_from_yaw(update.yaw)
+
+        odom = Odometry()
+        odom.header.stamp = stamp
+        odom.header.frame_id = self.odom_frame
+        odom.child_frame_id = self.base_frame
+        odom.pose.pose.position.x = update.x
+        odom.pose.pose.position.y = update.y
+        odom.pose.pose.orientation.z = z
+        odom.pose.pose.orientation.w = w
+        odom.pose.covariance[0] = 0.01
+        odom.pose.covariance[7] = 0.01
+        odom.pose.covariance[35] = 0.05
+        odom.twist.twist.linear.x = update.linear_velocity
+        odom.twist.twist.angular.z = update.angular_velocity
+        odom.twist.covariance[0] = 0.005
+        odom.twist.covariance[7] = 0.005
+        odom.twist.covariance[35] = 0.05
+        self.odom_publisher.publish(odom)
+
+        transform = TransformStamped()
+        transform.header.stamp = stamp
+        transform.header.frame_id = self.odom_frame
+        transform.child_frame_id = self.base_frame
+        transform.transform.translation.x = update.x
+        transform.transform.translation.y = update.y
+        transform.transform.rotation.z = z
+        transform.transform.rotation.w = w
+        if self.publish_odom_tf:
+            self.tf_broadcaster.sendTransform(transform)
+
+    def _publish_imu(self, packet):
+        msg = Imu()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = self.imu_frame
+        msg.orientation_covariance[0] = -1.0
+        msg.angular_velocity.x = packet.gx
+        msg.angular_velocity.y = packet.gy
+        msg.angular_velocity.z = packet.gz * float(self.imu_yaw_sign)
+        msg.angular_velocity_covariance[0] = 0.01
+        msg.angular_velocity_covariance[4] = 0.01
+        msg.angular_velocity_covariance[8] = 0.002
+        msg.linear_acceleration.x = packet.ax
+        msg.linear_acceleration.y = packet.ay
+        msg.linear_acceleration.z = packet.az
+        msg.linear_acceleration_covariance[0] = 0.04
+        msg.linear_acceleration_covariance[4] = 0.04
+        msg.linear_acceleration_covariance[8] = 0.04
+        self.imu_publisher.publish(msg)
+
+    def _publish_status(self):
+        now = time.monotonic()
+        reader = self.reader
+        serial_gap_ms = max(self.max_serial_callback_gap_ms,
+                            reader.max_serial_callback_gap_ms if reader else 0.0)
+        packet_backlog = max(self.max_packet_backlog,
+                             reader.max_packet_backlog if reader else 0)
+        command_age = (
+            now - self.safety.last_command_time
+            if self.safety.last_command_time is not None else math.inf
+        )
+        received = reader.last_valid_time if reader is not None else None
+        encoder_age = now - received if received is not None else math.inf
+        connected = self.connection is not None
+        encoder_online = self._encoder_online(now)
+        if self.safety.emergency_stop:
+            level, message = DiagnosticStatus.ERROR, "emergency stop active"
+        elif not connected:
+            level, message = DiagnosticStatus.ERROR, "serial disconnected"
+        elif not encoder_online:
+            level, message = DiagnosticStatus.WARN, "encoder timeout"
+        else:
+            level, message = DiagnosticStatus.OK, "hardware online"
+
+        status = DiagnosticStatus(
+            level=level,
+            name="amr_hardware/base",
+            hardware_id=self.serial_port,
+            message=message,
+            values=[
+                KeyValue(key="serial_connected", value=str(connected).lower()),
+                KeyValue(key="encoder_online", value=str(encoder_online).lower()),
+                KeyValue(key="encoder_age_s", value=f"{encoder_age:.3f}"),
+                KeyValue(key="cmd_vel_age_s", value=f"{command_age:.3f}"),
+                KeyValue(key="emergency_stop", value=str(self.safety.emergency_stop).lower()),
+                KeyValue(key="firmware_estop", value=str(self.firmware_estop).lower()),
+                KeyValue(key="firmware_estop_confirmed", value=str(self.firmware_estop_confirmed).lower()),
+                KeyValue(key="firmware_fault", value=str(self.firmware_fault)),
+                KeyValue(key="nack_total", value=str(self.nack_total)),
+                KeyValue(
+                    key="last_nack_seq",
+                    value=str(self.last_nack_seq) if self.last_nack_seq is not None else "none",
+                ),
+                KeyValue(key="last_nack_code", value=str(self.last_nack_code)),
+                KeyValue(key="left_encoder_count", value=str(self.left_count)),
+                KeyValue(key="right_encoder_count", value=str(self.right_count)),
+                KeyValue(key="left_target_mps", value=f"{self.left_target:.6f}"),
+                KeyValue(key="right_target_mps", value=f"{self.right_target:.6f}"),
+                KeyValue(
+                    key="malformed_packets",
+                    value=str(reader.malformed_consecutive if reader else self.malformed_packets),
+                ),
+                KeyValue(key="malformed_total", value=str(
+                    self.malformed_total + (reader.malformed_total if reader else 0))),
+                KeyValue(key="malformed_consecutive", value=str(
+                    reader.malformed_consecutive if reader else self.malformed_packets)),
+                KeyValue(key="startup_rejected_total", value=str(
+                    self.startup_rejected_total + (reader.startup_rejected_total if reader else 0))),
+                KeyValue(key="encoder_timeout_total", value=str(self.encoder_timeout_total)),
+                KeyValue(key="sequence_gap_total", value=str(self.sequence_gap_total)),
+                KeyValue(key="boot_change_total", value=str(
+                    self.boot_change_total + (reader.startup_boot_change_total if reader else 0))),
+                KeyValue(key="max_serial_callback_gap_ms", value=f"{serial_gap_ms:.1f}"),
+                KeyValue(key="max_packet_backlog", value=str(packet_backlog)),
+                KeyValue(key="last_fault_time", value=(
+                    f"{self.last_fault_time:.3f}" if self.last_fault_time is not None else "none")),
+                KeyValue(key="serial_error", value=self.connection_error),
+                KeyValue(key="fault_reason", value=self.fault_reason),
+                KeyValue(key="last_encoder_timestamp_ms", value=(
+                    str(self.last_packet.timestamp_ms) if self.last_packet else "none"
+                )),
+                KeyValue(key="boot_id", value=(
+                    str(self.last_packet.boot_id) if self.last_packet else "none"
+                )),
+                KeyValue(key="tel_samples_total", value=str(self.tel_samples_total)),
+                KeyValue(key="tel_stale_total", value=str(self.tel_stale_total)),
+                KeyValue(key="tel_timeout_total", value=str(self.tel_timeout_total)),
+            ],
+        )
+        diagnostics = DiagnosticArray()
+        if self.calibrated_vel:
+            status.values.extend(KeyValue(key=k,value=v) for k,v in self._cal_status.items())
+        diagnostics.header.stamp = self.get_clock().now().to_msg()
+        diagnostics.status = [status]
+        self.status_publisher.publish(diagnostics)
+
+    def shutdown_hardware(self) -> bool:
+        self._shutting_down = True
+        self.safety.set_emergency_stop(True)
+        self._reset_calibrated_vel()
+        self.left_target = self.right_target = 0.0
+        self.safety.motion_command_active = False
+
+        reader, self.reader = self.reader, None
+        if reader is not None:
+            reader.stop()
+
+        with self._serial_lock:
+            self.safety.set_emergency_stop(True)
+            self._reset_calibrated_vel()
+            self.left_target = self.right_target = 0.0
+            self.safety.motion_command_active = False
+            connection, self.connection = self.connection, None
+            if connection is None:
+                if not self.shutdown_estop_sent:
+                    self.fault_reason = (
+                        "shutdown: software emergency stop latched; "
+                        "serial disconnected before shutdown ESTOP"
+                    )
+                return self.shutdown_estop_sent
+
+            stop_ok = False
+            estop_ok = False
+            try:
+                if getattr(connection, "is_open", True):
+                    stop_data = stop_command(self._next_sequence()).encode("ascii")
+                    try:
+                        if connection.write(stop_data) != len(stop_data):
+                            raise OSError("short serial write on STOP")
+                        stop_ok = True
+                    except Exception as error:
+                        self.get_logger().error(
+                            f"Failed to send STOP during shutdown: {error}"
+                        )
+                if getattr(connection, "is_open", True):
+                    estop_data = emergency_stop_command(
+                        self._next_sequence(), True,
+                    ).encode("ascii")
+                    try:
+                        if connection.write(estop_data) != len(estop_data):
+                            raise OSError("short serial write on ESTOP")
+                        estop_ok = True
+                    except Exception as error:
+                        self.get_logger().error(
+                            f"Failed to send ESTOP during shutdown: {error}"
+                        )
+            finally:
+                try:
+                    connection.close()
+                except Exception:
+                    pass
+
+            self.shutdown_estop_sent = estop_ok
+            if estop_ok and stop_ok:
+                self.fault_reason = "shutdown: STOP and ESTOP,1 sent"
+            elif estop_ok:
+                self.fault_reason = "shutdown: ESTOP,1 sent (STOP write failed)"
+            else:
+                self.fault_reason = (
+                    "shutdown: software emergency stop latched; "
+                    "firmware ESTOP unconfirmed"
+                )
+            return estop_ok
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = HardwareBridgeNode()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        try:
+            node.shutdown_hardware()
+            node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+        except KeyboardInterrupt:
+            pass
