@@ -8,6 +8,7 @@ venv/
 *.egg-info/
 .env
 .env.*
+pi_bringup/backend.env
 !.env.example
 
 # Frontend (Node / Vite)
@@ -24,6 +25,7 @@ ros2_ws/log/
 # PlatformIO firmware build & test artifacts
 firmware/.pio/
 firmware/include/wifi_secrets.h
+firmware/.vscode/
 
 # Flight telemetry logs (large .jsonl files)
 logs/*.jsonl

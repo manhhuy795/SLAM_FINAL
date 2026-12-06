@@ -415,7 +415,7 @@ void runRosMotorAndWatchdog() {
                    (i?"RIGHT_VEL_TRIAL_ZERO_PWM":"LEFT_VEL_TRIAL_ZERO_PWM"));return;
     }
     if (wheels[i].reversing && wheels[i].stoppedSince &&
-        now - wheels[i].stoppedSince > ROS2_STALL_MS) {
+        now - wheels[i].stoppedSince > ROS2_REVERSAL_STOP_MS) {
       rosFaultStop("REVERSAL_NOT_STOPPED"); return;
     }
     if (!wheels[i].reversing && fabsf(targets[i]) > 0.001f &&
@@ -442,7 +442,7 @@ void runRosMotorAndWatchdog() {
     const bool restartFailed=ramPi.enabled && (wheels[i].decision==WheelDecision::RESTART_TIMEOUT ||
       wheels[i].decision==WheelDecision::RESTART_EXHAUSTED);
     if (restartFailed || ((uint32_t)(now - rosMotionStartMs) >= ROS2_STALL_STARTUP_GUARD_MS &&
-        wheels[i].stalled(now, targets[i]))) {
+        wheels[i].stalled(now, targets[i], ROS2_STALL_MS))) {
       if (ramPi.enabled && !restartFailed) velRow->wheel[i].decision=WheelDecision::STALL_NO_PROGRESS;
       rosFaultStop(i ? "RIGHT_WHEEL_STALL" : "LEFT_WHEEL_STALL"); return;
     }

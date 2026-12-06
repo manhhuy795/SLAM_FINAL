@@ -76,7 +76,9 @@ constexpr float RAM_PI_FF_SLOPE[2]={35.0f/.091935f,39.0f/.105700f};
 // Lifted-wheel SysId anchors at 0.08 m/s; estimates, not fitted coefficients.
 constexpr float RAM_PI_FF_08_ESTIMATE[2]={33.0f,36.0f};
 constexpr float ROS2_MAX_WHEEL_SPEED_MPS = 0.35f;
-constexpr uint32_t ROS2_STALL_MS = 1200;
+constexpr uint32_t ROS2_STALL_MS = 3000;
+// Reversal must reach standstill quickly; kept separate so stall tuning never loosens it.
+constexpr uint32_t ROS2_REVERSAL_STOP_MS = 1200;
 // A fresh command must never trigger a wheel-stall fault before this age.
 constexpr uint32_t ROS2_STALL_STARTUP_GUARD_MS = 2000;
 constexpr uint32_t ROS2_OVERSPEED_CONFIRM_MS = 180;
@@ -413,6 +415,7 @@ struct FaultAckState {
   static bool ackable(const char *name) {
     return name && (!strcmp(name, "PROFILE_NOT_STARTED") || !strcmp(name, "CMD_TIMEOUT_500MS") ||
                     !strcmp(name, "LEFT_WHEEL_STALL") || !strcmp(name, "RIGHT_WHEEL_STALL") ||
+                    !strcmp(name, "LEFT_OVERSPEED") || !strcmp(name, "RIGHT_OVERSPEED") ||
                     !strcmp(name, "GROUND_LEFT_NO_PROGRESS") || !strcmp(name, "GROUND_RIGHT_NO_PROGRESS") ||
                     !strcmp(name, "GROUND_BREAKAWAY_NO_PROGRESS"));
   }

@@ -126,7 +126,7 @@ export function getLiveAmrStateLabel(live, robot) {
 export function extractRecoverableFault(faultReason) {
   const text = String(faultReason || '').toUpperCase();
   if (text.includes('FIRMWARE_FAULT=NONE') || text.includes('ACKNOWLEDGED')) return null;
-  for (const code of ['LEFT_WHEEL_STALL', 'RIGHT_WHEEL_STALL', 'CMD_TIMEOUT_500MS']) {
+  for (const code of ['LEFT_WHEEL_STALL', 'RIGHT_WHEEL_STALL', 'LEFT_OVERSPEED', 'RIGHT_OVERSPEED', 'CMD_TIMEOUT_500MS']) {
     if (text.includes(code)) return code;
   }
   return null;

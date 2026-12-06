@@ -363,8 +363,8 @@ struct WheelControl {
     }
     return output;
   }
-  bool stalled(uint32_t now, float target) const {
+  bool stalled(uint32_t now, float target, uint32_t stallMs = 1200) const {
     return std::fabs(target) > 0.001f && driveSince &&
-           now - driveSince >= 600 && now - progressSince > 1200;
+           now - driveSince >= 600 && now - progressSince > stallMs;
   }
 };

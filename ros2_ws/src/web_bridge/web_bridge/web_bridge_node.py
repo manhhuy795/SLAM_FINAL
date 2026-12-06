@@ -617,7 +617,7 @@ class WebBridge(Node):
             code = fault_code
             if not code:
                 reason = (self._latest_hardware_status or {}).get("fault_reason") or ""
-                for candidate in ("LEFT_WHEEL_STALL", "RIGHT_WHEEL_STALL", "CMD_TIMEOUT_500MS", "PROFILE_NOT_STARTED"):
+                for candidate in ("LEFT_WHEEL_STALL", "RIGHT_WHEEL_STALL", "LEFT_OVERSPEED", "RIGHT_OVERSPEED", "CMD_TIMEOUT_500MS", "PROFILE_NOT_STARTED"):
                     if candidate in reason:
                         code = candidate
                         break

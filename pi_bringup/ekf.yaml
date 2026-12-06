@@ -11,15 +11,18 @@ ekf_filter_node:
     base_link_frame: base_link
     world_frame: odom
 
-    # Wheel odometry: fuse x, y (differential) + vyaw alongside IMU vyaw
-    odom0: /odom
-    odom0_config: [true,  true,  false,
+    # Slip-aware wheel odometry (slip_aware_odom.py): fuse body twist vx, vy (=0, non-holonomic)
+    # and vyaw. Twist covariance [0]/[35] is inflated during wheel slip, so the filter leans on
+    # the IMU gyro there. Fusing twist (not differential pose) is what makes that inflation count.
+    odom0: /odom_slip_aware
+    odom0_config: [false, false, false,
                    false, false, false,
-                   false, false, false,
+                   true,  true,  false,
                    false, false, true,
                    false, false, false]
-    odom0_differential: true
+    odom0_differential: false
     odom0_relative: false
+    odom0_queue_size: 10
 
     # MPU6050 IMU from ESP32-S3: fuse angular velocity vyaw (gz)
     imu0: /imu/data
@@ -30,4 +33,5 @@ ekf_filter_node:
                   false, false, false]
     imu0_differential: false
     imu0_relative: false
+    imu0_queue_size: 20
     imu0_remove_gravitational_acceleration: false

@@ -2,7 +2,9 @@
   "permissions": {
     "ask": [
       "Bash(ssh *)",
-      "Bash(scp *)"
+      "Bash(scp *)",
+      "Edit(./firmware/**)",
+      "Write(./firmware/**)"
     ],
     "deny": [
       "Read(./.env)",
@@ -32,8 +34,6 @@
       "Read(./ros2_ws/build/**)",
       "Read(./ros2_ws/install/**)",
       "Read(./ros2_ws/log/**)",
-      "Edit(./firmware/**)",
-      "Write(./firmware/**)",
       "Bash(git push*)",
       "Bash(git reset --hard*)"
     ]

@@ -5,5 +5,5 @@ Validate all local Raspberry Pi 5 / ROS 2 changes on Windows and output ready-to
 3. Run relevant ROS 2 unit tests on Windows (`amr_hardware/test/test_core.py`, `web_bridge/test/test_hardware_telemetry.py`).
 4. Output exact copy-paste commands in Vietnamese for:
    - **Windows PowerShell (`scp`)** to `huy@192.168.1.191:~/SLAM_KLTN_FINAL/...` (only the modified files).
-   - **Raspberry Pi 5 SSH**: include `colcon build --packages-select <pkg>` ONLY if files under `ros2_ws/src/<pkg>` changed, followed by `./start_robot.sh http://192.168.1.112:8000`.
-   - Remind the user: if ESP32 previously latched a non-ackable fault (`LEFT/RIGHT_OVERSPEED` or `LEFT/RIGHT_ENCODER_SIGN`), press the physical **RST** button on ESP32-S3 (or cycle robot power) once before `Release E-STOP`.
+   - **Raspberry Pi 5 SSH**: include `colcon build --packages-select <pkg>` ONLY if files under `ros2_ws/src/<pkg>` changed, followed by `./start_robot.sh http://192.168.1.111:8000` — or, when `amr-robot.service` is enabled, `sudo systemctl restart amr-robot.service` (never both at once). Prefix ROS CLI checks with `ROS_DOMAIN_ID=0`.
+   - Remind the user: `LEFT/RIGHT_OVERSPEED` and `LEFT/RIGHT_WHEEL_STALL` are ackable via `FAULT_ACK` once the updated firmware is flashed; only `LEFT/RIGHT_ENCODER_SIGN` or `REVERSAL_NOT_STOPPED` require power-cycling ESP32-S3 before `Release E-STOP`.

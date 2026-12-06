@@ -62,8 +62,9 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_4",
-    label: "VÒNG 4 KỆ (HOME→2→1→3→HOME)",
+    label: "VÒNG THUẬN 4 KỆ (2→1→3→HOME)",
     badge: "Đủ vòng",
+    isLoop: true,
     waypoints: [
       { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 0.0 },
       { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: -1.57 },
@@ -71,7 +72,71 @@ const WAREHOUSE_ROUTES = [
       { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
     ],
   },
+  {
+    id: "LOOP_4_REV",
+    label: "VÒNG NGƯỢC 4 KỆ (3→1→2→HOME)",
+    badge: "Ngược chiều",
+    isLoop: true,
+    waypoints: [
+      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 1.57 },
+      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 3.14 },
+      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+    ],
+  },
+  {
+    id: "LOOP_CROSS",
+    label: "CHỮ THẬP (+) QUA CENTER (C→1→C→2→C→3→HOME)",
+    badge: "Stress CENTER",
+    isLoop: true,
+    waypoints: [
+      { label: "CENTER", x: 0.80, y: 0.06, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
+      { label: "CENTER", x: 0.80, y: 0.06, yaw: 1.57 },
+      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
+      { label: "CENTER", x: 0.80, y: 0.06, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 3.14 },
+      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+    ],
+  },
+  {
+    id: "LOOP_ZIGZAG_2_3",
+    label: "ĐẢO CHÉO KỆ 2 ↔ KỆ 3 (2→3→2→HOME)",
+    badge: "Xoay 180°",
+    isLoop: true,
+    waypoints: [
+      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 1.57 },
+      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 3.14 },
+      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+    ],
+  },
+  {
+    id: "LOOP_SHUTTLE_1",
+    label: "TRỤC DỌC HOME ↔ KỆ 1 (1→HOME)",
+    badge: "Trục dài",
+    isLoop: true,
+    waypoints: [
+      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
+      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+    ],
+  },
+  {
+    id: "LOOP_TRIANGLE",
+    label: "TAM GIÁC 3 KỆ (C→2→3→1→HOME)",
+    badge: "Cua chéo",
+    isLoop: true,
+    waypoints: [
+      { label: "CENTER", x: 0.80, y: 0.06, yaw: 1.57 },
+      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 0.5 },
+      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
+      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+    ],
+  },
 ];
+
+const REPEAT_OPTIONS = [1, 3, 5, 10];
 
 
 export default function NavigationPanel({ onReferencePathChange } = {}) {
@@ -88,12 +153,21 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   const [squareSide, setSquareSide] = useState("1.0");
   const [lForward, setLForward] = useState("1.0");
   const [lRight, setLRight] = useState("0.6");
+  const [repeatCount, setRepeatCount] = useState(5);
   const [squareRun, setSquareRun] = useState({
     active: false,
     index: -1,
+    lap: 0,
+    totalLaps: 1,
+    completedLaps: 0,
+    outcome: null,
     lastCommandId: null,
   });
   const squareTimerRef = useRef(null);
+  const runCancelledRef = useRef(false);
+  // Laps finished while waiting for the next leg's timer, and recoveries summed per command.
+  const pendingCompletedRef = useRef(0);
+  const runRecoveriesRef = useRef({ total: 0, counted: new Set() });
   const latestPoseRef = useRef(null);
   const loggedCommandIdsRef = useRef(new Set());
   const [arrivalLogs, setArrivalLogs] = useState([]);
@@ -303,7 +377,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         || (Number.isFinite(tx) && Number.isFinite(ty) ? `(${tx.toFixed(2)}, ${ty.toFixed(2)})` : `CMD #${snapStatus.command_id}`);
 
       setArrivalLogs((prev) => [
-        ...prev.slice(-19),
+        ...prev.slice(-99),
         {
           id: snapStatus.command_id,
           time: new Date().toLocaleTimeString(),
@@ -329,38 +403,99 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       return;
     }
     if (status?.state === "SUCCEEDED") {
+      const rec = runRecoveriesRef.current;
+      if (status.command_id != null && !rec.counted.has(status.command_id)) {
+        rec.counted.add(status.command_id);
+        rec.total += Number(status.number_of_recoveries) || 0;
+      }
       const nextIndex = squareRun.index + 1;
-      if (nextIndex >= routeWaypoints.length) {
-        setSquareRun({ active: false, index: routeWaypoints.length, lastCommandId: null });
+      const finishedLap = nextIndex >= routeWaypoints.length;
+      if (finishedLap && squareRun.lap >= squareRun.totalLaps) {
+        setSquareRun((prev) => ({
+          ...prev,
+          active: false,
+          index: routeWaypoints.length,
+          completedLaps: prev.totalLaps,
+          recoveries: rec.total,
+          outcome: "COMPLETED",
+          lastCommandId: null,
+        }));
         return;
       }
+      const targetIndex = finishedLap ? 0 : nextIndex;
+      const targetLap = finishedLap ? squareRun.lap + 1 : squareRun.lap;
+      const nextCompleted = finishedLap ? squareRun.lap : squareRun.completedLaps;
+      const pauseMs = finishedLap ? 1000 : 800;
+      pendingCompletedRef.current = nextCompleted;
+
       squareTimerRef.current = window.setTimeout(async () => {
-        const nextPt = routeWaypoints[nextIndex];
+        if (runCancelledRef.current) return;
+        const nextPt = routeWaypoints[targetIndex];
         try {
           const nextStatus = await sendNavigationGoal({
             x: nextPt.x,
             y: nextPt.y,
             yaw: nextPt.yaw,
           });
+          if (runCancelledRef.current) {
+            // CANCEL arrived while this goal was in flight: the backend now has a live goal, stop it.
+            try {
+              setStatus(await cancelNavigation());
+            } catch (cancelErr) {
+              setError(cancelErr.message);
+            }
+            return;
+          }
           setStatus(nextStatus);
-          setSquareRun({
+          setSquareRun((prev) => ({
+            ...prev,
             active: true,
-            index: nextIndex,
+            index: targetIndex,
+            lap: targetLap,
+            completedLaps: nextCompleted,
+            recoveries: rec.total,
+            outcome: null,
             lastCommandId: nextStatus?.command_id ?? null,
-          });
+          }));
         } catch (err) {
+          if (runCancelledRef.current) return;
           setError(err.message);
-          setSquareRun({ active: false, index: nextIndex, lastCommandId: null });
+          setSquareRun((prev) => ({
+            ...prev,
+            active: false,
+            index: targetIndex,
+            lap: targetLap,
+            completedLaps: nextCompleted,
+            recoveries: rec.total,
+            outcome: "ERROR",
+            lastCommandId: null,
+          }));
         }
-      }, 800);
+      }, pauseMs);
       return () => {
         if (squareTimerRef.current) window.clearTimeout(squareTimerRef.current);
       };
     }
     if (status?.state === "FAILED" || status?.state === "CANCELLED" || status?.state === "REJECTED") {
-      setSquareRun({ active: false, index: squareRun.index, lastCommandId: null });
+      setSquareRun((prev) => ({
+        ...prev,
+        active: false,
+        recoveries: runRecoveriesRef.current.total + (Number(status.number_of_recoveries) || 0),
+        outcome: status.state,
+        lastCommandId: null,
+      }));
     }
-  }, [status?.state, status?.command_id, squareRun.active, squareRun.index, squareRun.lastCommandId, routeWaypoints]);
+  }, [
+    status?.state,
+    status?.command_id,
+    squareRun.active,
+    squareRun.index,
+    squareRun.lap,
+    squareRun.totalLaps,
+    squareRun.completedLaps,
+    squareRun.lastCommandId,
+    routeWaypoints,
+  ]);
 
   async function handleSend(event) {
     event.preventDefault();
@@ -371,8 +506,14 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
 
     setBusy(true);
     setError(null);
+    runCancelledRef.current = false;
+    pendingCompletedRef.current = 0;
+    runRecoveriesRef.current = { total: 0, counted: new Set() };
     try {
       if (isMultiRoute) {
+        const totalLaps = (mode === "WAREHOUSE" && selectedWarehouseRoute.isLoop)
+          ? Math.max(1, Number(repeatCount) || 1)
+          : 1;
         const first = routeWaypoints[0];
         const nextStatus = await sendNavigationGoal({
           x: first.x,
@@ -383,6 +524,10 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         setSquareRun({
           active: true,
           index: 0,
+          lap: 1,
+          totalLaps,
+          completedLaps: 0,
+          outcome: null,
           lastCommandId: nextStatus?.command_id ?? null,
         });
       } else {
@@ -393,18 +538,37 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       }
     } catch (err) {
       setError(err.message);
-      setSquareRun({ active: false, index: -1, lastCommandId: null });
+      setSquareRun({
+        active: false,
+        index: -1,
+        lap: 0,
+        totalLaps: 1,
+        completedLaps: 0,
+        outcome: "ERROR",
+        lastCommandId: null,
+      });
     } finally {
       setBusy(false);
     }
   }
 
   async function handleCancel() {
+    runCancelledRef.current = true;
     if (squareTimerRef.current) {
       window.clearTimeout(squareTimerRef.current);
       squareTimerRef.current = null;
     }
-    setSquareRun({ active: false, index: -1, lastCommandId: null });
+    setSquareRun((prev) => ({
+      ...prev,
+      active: false,
+      // A lap that finished during the inter-leg pause still counts.
+      completedLaps: prev.active ? Math.max(prev.completedLaps, pendingCompletedRef.current) : prev.completedLaps,
+      recoveries: runRecoveriesRef.current.total,
+      outcome: "CANCELLED",
+      lastCommandId: null,
+    }));
+    // Between legs no goal is live (backend would answer 409); an in-flight send cancels itself.
+    if (!active) return;
     setBusy(true);
     setError(null);
     try {
@@ -507,6 +671,15 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                       type="button"
                       onClick={() => {
                         setWarehouseRouteId(route.id);
+                        setSquareRun({
+                          active: false,
+                          index: -1,
+                          lap: 0,
+                          totalLaps: 1,
+                          completedLaps: 0,
+                          outcome: null,
+                          lastCommandId: null,
+                        });
                         setError(null);
                       }}
                       disabled={active || squareRun.active || busy}
@@ -567,6 +740,69 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 />
               </label>
             )}
+            {mode === "WAREHOUSE" && selectedWarehouseRoute.isLoop && (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: "8px",
+                  width: "100%",
+                  fontSize: "12px",
+                }}
+              >
+                <span style={{ fontWeight: 700, color: "#374151" }}>Số vòng lặp kiểm thử:</span>
+                {REPEAT_OPTIONS.map((cnt) => {
+                  const chosen = repeatCount === cnt;
+                  return (
+                    <button
+                      key={`rep-${cnt}`}
+                      type="button"
+                      onClick={() => setRepeatCount(cnt)}
+                      disabled={active || squareRun.active || busy}
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "999px",
+                        fontSize: "12px",
+                        cursor: "pointer",
+                        border: chosen ? "1.5px solid #ea580c" : "1px solid #d1d5db",
+                        background: chosen ? "rgba(234, 88, 12, 0.14)" : "#fff",
+                        color: chosen ? "#9a3412" : "#374151",
+                        fontWeight: chosen ? 700 : 500,
+                      }}
+                    >
+                      {cnt} vòng
+                    </button>
+                  );
+                })}
+                {(squareRun.active || squareRun.outcome) && squareRun.totalLaps > 1 && (
+                  <span
+                    className="mono"
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: "6px",
+                      fontWeight: 700,
+                      background: squareRun.outcome === "COMPLETED"
+                        ? "rgba(22, 163, 74, 0.12)"
+                        : squareRun.active
+                          ? "rgba(234, 88, 12, 0.12)"
+                          : "rgba(220, 38, 38, 0.12)",
+                      color: squareRun.outcome === "COMPLETED"
+                        ? "#166534"
+                        : squareRun.active
+                          ? "#9a3412"
+                          : "#991b1b",
+                    }}
+                  >
+                    {squareRun.active
+                      ? `Đang chạy: Vòng ${squareRun.lap}/${squareRun.totalLaps} · Chặng ${squareRun.index + 1}/${routeWaypoints.length}`
+                      : squareRun.outcome === "COMPLETED"
+                        ? `Hoàn tất ${squareRun.completedLaps}/${squareRun.totalLaps} vòng · ${squareRun.recoveries ?? 0} recovery`
+                        : `Dừng ở Vòng ${squareRun.lap}/${squareRun.totalLaps} · Chặng ${Math.max(1, squareRun.index + 1)} (${squareRun.outcome}) — Đạt ${squareRun.completedLaps} vòng · ${squareRun.recoveries ?? 0} recovery`}
+                  </span>
+                )}
+              </div>
+            )}
             <div
               style={{
                 display: "flex",
@@ -581,7 +817,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 const current = squareRun.active && squareRun.index === idx;
                 return (
                   <span
-                    key={pt.label}
+                    key={`${idx}-${pt.label}`}
                     style={{
                       padding: "4px 8px",
                       borderRadius: "6px",
@@ -598,7 +834,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                       fontWeight: current ? 700 : 500,
                     }}
                   >
-                    {idx + 1}. ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
+                    {idx + 1}. {pt.label} ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
                   </span>
                 );
               })}
@@ -625,7 +861,9 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
 
         <button className="primary-button" type="submit" disabled={navigateDisabled}>
           {mode === "WAREHOUSE"
-            ? `CHẠY: ${selectedWarehouseRoute.label}`
+            ? (selectedWarehouseRoute.isLoop
+              ? `CHẠY ${repeatCount} VÒNG: ${selectedWarehouseRoute.label}`
+              : `CHẠY: ${selectedWarehouseRoute.label}`)
             : mode === "L_SHAPE"
               ? `CHẠY CHỮ L (${lForward || "1.0"}M → ${lRight || "0.6"}M)`
               : mode === "SQUARE"

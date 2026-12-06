@@ -1,0 +1,16 @@
+# Robot/Pi files must stay LF (bash/python/yaml break on CRLF); Windows scripts keep CRLF.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Map/model assets: store bytes as-is (P5 maps are binary; P2 fixtures are already LF).
+*.pgm -text
+*.posegraph binary
+*.data binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary
+*.onnx binary
+*.pt binary

@@ -13,7 +13,7 @@ amr_hardware:
     max_encoder_ticks_per_second: 20000.0
 
     max_linear_velocity: 0.22
-    max_angular_velocity: 1.15
+    max_angular_velocity: 1.45
     max_wheel_velocity: 0.24  # Safe envelope: 2 * min_wheel_velocity (0.25) > max_wheel_velocity (0.24).
     min_wheel_velocity: 0.125 # Eliminates firmware stall/overspeed band (0.001..0.124 m/s); inner wheel coasts at 0.0 in tight curves.
     cmd_vel_timeout: 0.5

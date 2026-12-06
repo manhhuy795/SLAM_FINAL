@@ -15,6 +15,8 @@ LIDAR_YAW="${LIDAR_YAW:--0.045}"
 SCAN_MIN_RANGE="${SCAN_MIN_RANGE:-0.16}"
 SLAM_MODE="${SLAM_MODE:-mapping}"
 USE_EKF="${USE_EKF:-0}"
+SLIP_AWARE="${SLIP_AWARE:-1}"   # with USE_EKF=1: 1 = slip-aware EKF, 0 = standard EKF (A/B)
+AUTO_RELOC="${AUTO_RELOC:-0}"
 IMU_YAW_SIGN="${IMU_YAW_SIGN:-1}"
 FLIGHT_LOG="${FLIGHT_LOG:-1}"
 
@@ -30,7 +32,7 @@ source "$ROOT_DIR/ros2_ws/install/setup.bash"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
 # Clean up any leftover orphan ROS2/driver processes holding UART/USB ports
-pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
 sleep 1
 rm -f /dev/shm/fastrtps_* 2>/dev/null || true
 
@@ -63,7 +65,7 @@ cleanup() {
     pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
   done
-  pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+  pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
   wait 2>/dev/null || true
   if [[ "$FLIGHT_LOG" == "1" && -f "$FLIGHT_FILE" ]]; then
     echo "[start_robot] Saved flight telemetry: $FLIGHT_FILE"
@@ -77,7 +79,11 @@ if [[ "$USE_EKF" == "1" ]]; then
   ros2 launch amr_hardware hardware.launch.py publish_odom_tf:=false imu_yaw_sign:="$IMU_YAW_SIGN" &
   PIDS+=($!)
   sleep 3
-  echo "[1b/5] Starting robot_localization EKF (ekf.yaml)..."
+  if [[ "$SLIP_AWARE" == "1" ]]; then SLIP_INFLATE=true; else SLIP_INFLATE=false; fi
+  echo "[1b/5] Starting slip_aware_odom (/odom + /imu/data -> /odom_slip_aware, inflation=$SLIP_INFLATE)..."
+  python3 "$SCRIPT_DIR/slip_aware_odom.py" --ros-args -p enable_inflation:="$SLIP_INFLATE" &
+  PIDS+=($!)
+  echo "[1c/5] Starting robot_localization EKF (ekf.yaml)..."
   ros2 run robot_localization ekf_node --ros-args --params-file "$SCRIPT_DIR/ekf.yaml" &
   PIDS+=($!)
   sleep 3
@@ -115,6 +121,13 @@ else
   PIDS+=($!)
 fi
 wait_for_topic /map 25 1
+
+if [[ "$AUTO_RELOC" == "1" ]]; then
+  if [[ "$SLAM_MODE" == "localization" ]]; then ALLOW_RELOC=true; else ALLOW_RELOC=false; fi
+  echo "[3b/5] Starting relocalization_monitor (allow_relocalize=$ALLOW_RELOC)..."
+  python3 "$SCRIPT_DIR/relocalization_monitor.py" --ros-args -p allow_relocalize:="$ALLOW_RELOC" &
+  PIDS+=($!)
+fi
 
 echo "[4/5] Starting Nav2 (nav2_real.yaml)..."
 ros2 launch nav2_bringup navigation_launch.py use_sim_time:=false \

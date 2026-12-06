@@ -7,6 +7,8 @@ Records synchronized JSONL frames to inspect WHY the robot slowed, rotated, back
 - /plan waypoint count, goal target, and initial path heading error (deg)
 - 4-sector min LiDAR range (front/left/right/rear) from /scan_fixed
 - Local costmap value at robot base_link and front nose (+0.17 m)
+- Localization A/B metrics: slip residual e_w (/localization/slip_status) & scan-to-map match ratio
+  (/localization/health), both null when those optional nodes are not running
 - /rosout events from controller_server, planner_server, bt_navigator, behavior_server, slam_toolbox
 """
 from __future__ import annotations
@@ -67,6 +69,8 @@ class FlightRecorder(Node):
         self.plan_info = None
         self.local_costmap = None
         self.cm_state = ""
+        self.slip_e_w = None
+        self.match_ratio = None
 
         self.create_subscription(Twist, "/cmd_vel_nav", self._on_cmd_nav, 10)
         self.create_subscription(Twist, "/cmd_vel_smoothed", self._on_cmd_smooth, 10)
@@ -76,6 +80,8 @@ class FlightRecorder(Node):
         self.create_subscription(NavPath, "/plan", self._on_plan, 10)
         self.create_subscription(OccupancyGrid, "/local_costmap/costmap", self._on_costmap, 5)
         self.create_subscription(Log, "/rosout", self._on_rosout, 50)
+        self.create_subscription(String, "/localization/slip_status", self._on_slip, 10)
+        self.create_subscription(String, "/localization/health", self._on_health, 10)
 
         wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self._tick, clock=wall_clock)
@@ -98,6 +104,21 @@ class FlightRecorder(Node):
             round(float(msg.twist.twist.linear.x), 3),
             round(float(msg.twist.twist.angular.z), 3),
         )
+
+    def _on_slip(self, msg: String):
+        try:
+            self.slip_e_w = json.loads(msg.data).get("e_w")
+        except (ValueError, AttributeError):
+            pass
+
+    def _on_health(self, msg: String):
+        try:
+            health = json.loads(msg.data)
+        except ValueError:
+            return
+        self.match_ratio = health.get("match_ratio")
+        if health.get("degraded") or health.get("action", "none") != "none":
+            self._write_record({"type": "localization", "t": round(time.monotonic() - self._t0, 2), **health})
 
     def _on_scan(self, msg: LaserScan):
         arr = np.asarray(msg.ranges, dtype=np.float32)
@@ -220,6 +241,8 @@ class FlightRecorder(Node):
             "heading_err_deg": heading_err_deg,
             "cost_base_nose": [base_cost, nose_cost],
             "lidar_m": self.sectors,
+            "slip_e_w": self.slip_e_w,
+            "match_ratio": self.match_ratio,
         })
 
     def _write_record(self, obj: dict):

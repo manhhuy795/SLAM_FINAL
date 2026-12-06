@@ -664,6 +664,52 @@ class NodeShutdownSafetyTest(unittest.TestCase):
         self.assertIsNotNone(node.last_packet)
         self.assertEqual(node._last_wheel_deltas, (0, 0))
 
+    def test_gentle_curve_lifts_inner_wheel_instead_of_one_wheel_pivot(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node(min_wheel_velocity=0.125, max_wheel_velocity=0.24,
+                                     max_linear_velocity=0.22, max_angular_velocity=1.45)
+        self._sync_stationary_encoders(node)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        node.reader._accept_line(
+            f"DIAG,{node._diag_query},0,NONE,0,0,0,NONE,1,0,0,0".encode("ascii"), time.monotonic_ns())
+        node._read_serial()
+        self.assertFalse(node.safety.emergency_stop)
+
+        def wheels(v, w):
+            conn.writes.clear()
+            node._on_cmd_vel(SimpleNamespace(linear=SimpleNamespace(x=v), angular=SimpleNamespace(z=w)))
+            vel = [x for x in conn.writes if x.startswith("VEL,")]
+            self.assertEqual(len(vel), 1)
+            return tuple(float(f) for f in vel[0].strip().split(",")[2:4])
+
+        # Log case t=89.2: v=0.135, w=0.26 -> raw (0.1025, 0.1675); was (0.0, 0.1675) = pivot.
+        left, right = wheels(0.135, 0.26)
+        self.assertAlmostEqual(left, 0.125, places=5)
+        self.assertAlmostEqual(right - left, 0.065, places=5)  # yaw rate preserved
+        # Mirror (right turn) and reverse.
+        left, right = wheels(0.135, -0.26)
+        self.assertAlmostEqual(right, 0.125, places=5)
+        self.assertAlmostEqual(left - right, 0.065, places=5)
+        left, right = wheels(-0.135, 0.26)
+        self.assertAlmostEqual(right, -0.125, places=5)
+        self.assertAlmostEqual(left - right, -0.065, places=5)
+        # Sharp curve: keep both wheels moving within [0.125, 0.24] instead of zeroing inner wheel.
+        left, right = wheels(0.16, 0.9)
+        self.assertAlmostEqual(left, 0.125, places=5)
+        self.assertAlmostEqual(right, 0.24, places=5)
+        # Straight and in-place spin unchanged.
+        self.assertEqual(wheels(0.16, 0.0), (0.16, 0.16))
+        left, right = wheels(0.0, 1.35)
+        self.assertAlmostEqual(right, 0.16875, places=5)
+        self.assertAlmostEqual(left, -0.16875, places=5)
+        # Envelope: every wheel is 0 or within [0.125, 0.24].
+        for v in (0.125, 0.135, 0.16, 0.2):
+            for w in (-1.2, -0.5, -0.2, -0.05, 0.05, 0.2, 0.5, 1.2):
+                for x in wheels(v, w):
+                    self.assertTrue(x == 0.0 or 0.125 - 1e-9 <= abs(x) <= 0.24 + 1e-9, (v, w, x))
+
     def test_nack_recognized_separately_and_never_counted_as_malformed(self):
         import time
         from types import SimpleNamespace

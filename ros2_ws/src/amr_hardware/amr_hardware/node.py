@@ -776,10 +776,21 @@ class HardwareBridgeNode(Node):
                     if abs(right_target) < spin_floor:
                         right_target = math.copysign(spin_floor, right_target)
                 else:
-                    if abs(left_target) < min_w:
-                        left_target = 0.0
-                    if abs(right_target) < min_w:
-                        right_target = 0.0
+                    # Forward/reverse curve: never zero the inner wheel while driving (|linear.x| >= min_w),
+                    # because one-wheel pivots stall under payload and cause left-right ping-pong stutter.
+                    # Lift inner wheel to min_w and shift outer wheel (clamped to max_wheel_velocity).
+                    s = 1.0 if message.linear.x >= 0.0 else -1.0
+                    inner = min(left_target * s, right_target * s)
+                    if abs(message.linear.x) >= min_w and inner < min_w:
+                        lift = min_w - inner
+                        max_w = self.max_wheel_velocity
+                        left_target = s * min(max_w, max(min_w, left_target * s + lift))
+                        right_target = s * min(max_w, max(min_w, right_target * s + lift))
+                    else:
+                        if abs(left_target) < min_w:
+                            left_target = 0.0
+                        if abs(right_target) < min_w:
+                            right_target = 0.0
             # Firmware envelope guard:
             # 1) Coast-down (PWM=0) if measured speed > max(0.11, 1.45*|target|) to prevent
             #    non-ackable LEFT/RIGHT_OVERSPEED (measured > 2*|target| for 180 ms).

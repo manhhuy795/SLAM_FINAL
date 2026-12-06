@@ -31,7 +31,14 @@ class NackPacket:
     reject_code: str
 
 
-RECOVERABLE_FAULTS = ("CMD_TIMEOUT_500MS", "PROFILE_NOT_STARTED", "LEFT_WHEEL_STALL", "RIGHT_WHEEL_STALL")
+RECOVERABLE_FAULTS = (
+    "CMD_TIMEOUT_500MS",
+    "PROFILE_NOT_STARTED",
+    "LEFT_WHEEL_STALL",
+    "RIGHT_WHEEL_STALL",
+    "LEFT_OVERSPEED",
+    "RIGHT_OVERSPEED",
+)
 
 
 def velocity_command(sequence: int, left_mps: float, right_mps: float) -> str:
