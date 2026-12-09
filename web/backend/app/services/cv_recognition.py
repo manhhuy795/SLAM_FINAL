@@ -20,6 +20,11 @@ for _p in (str(REPO_ROOT), str(CV_RECOGNIZER_DIR)):
         sys.path.insert(0, _p)
 
 from slam_cv_recognizer import SLAMCVRecognizer
+from app.services.tray_config import (
+    evaluate_tray_framing,
+    get_tray_config,
+    rotate_bgr_image,
+)
 
 LOW_CONFIDENCE_THRESHOLD = 0.85
 BASE_CLASSES = ("cylinder", "rectangular_box", "triangular_prism")
@@ -45,10 +50,13 @@ def _decode_rgb(image_bytes: bytes) -> Image.Image:
         raise ValueError(f"Invalid image: {exc}") from exc
 
 
-def predict_image(image_bytes: bytes) -> dict[str, Any]:
+def predict_image(image_bytes: bytes, rotate_deg: int | None = None) -> dict[str, Any]:
+    cfg = get_tray_config()
     rgb_image = _decode_rgb(image_bytes)
-    img_w, img_h = rgb_image.size
     bgr_image = cv2.cvtColor(np.asarray(rgb_image), cv2.COLOR_RGB2BGR)
+    rot = cfg["CAMERA_ROTATE"] if rotate_deg is None else rotate_deg
+    bgr_image = rotate_bgr_image(bgr_image, rot)
+    img_h, img_w = bgr_image.shape[:2]
 
     start = time.perf_counter()
     with _inference_lock:
@@ -73,6 +81,7 @@ def predict_image(image_bytes: bytes) -> dict[str, Any]:
             "probabilities": det.get("probabilities") or {},
         })
 
+    framing = evaluate_tray_framing(detected_objects, img_w, img_h, cfg)
     counts = dict(Counter(obj["class_name"] for obj in detected_objects))
 
     if len(detected_objects) >= 2:
@@ -103,6 +112,7 @@ def predict_image(image_bytes: bytes) -> dict[str, Any]:
             "total_objects": len(detected_objects),
             "object_counts": counts,
             "detected_objects": detected_objects,
+            **framing,
         }
 
     if len(detected_objects) == 1:
@@ -127,6 +137,7 @@ def predict_image(image_bytes: bytes) -> dict[str, Any]:
             "total_objects": 1,
             "object_counts": counts,
             "detected_objects": detected_objects,
+            **framing,
         }
 
     return {
@@ -141,4 +152,5 @@ def predict_image(image_bytes: bytes) -> dict[str, Any]:
         "total_objects": 0,
         "object_counts": {},
         "detected_objects": [],
+        **framing,
     }

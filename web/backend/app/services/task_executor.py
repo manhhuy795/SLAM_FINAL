@@ -70,15 +70,21 @@ class TaskExecutor:
             self._commit(db, task, [event], navigation_status)
             return navigation_status, [event]
 
-    def start_direct_delivery(self, db, task):
-        """Directly dispatch AMR to the dropoff rack (used by 1-click AI Recognition dispatch)."""
+    def start_direct_delivery(self, db, task, require_unload_verification: bool = False):
+        """Directly dispatch AMR to the dropoff rack (used by 1-click AI Recognition dispatch).
+
+        When require_unload_verification=True, arriving at the dropoff rack holds the task in
+        ARRIVED_AT_DELIVERY (locking AMR-01 from starting new tasks) until AI vision confirms
+        the expected item was removed from the tray.
+        """
         with self._lock:
             if task.status != "WAITING":
                 raise TaskExecutorError("Only a waiting task can be dispatched directly")
 
             delivery = self._validate_task(db, task, "DELIVERY")
             self._ensure_robot_available(db, task)
-            navigation_status = self._create_goal(task, delivery, "DIRECT_DELIVERY")
+            stage = "DELIVERY" if require_unload_verification else "DIRECT_DELIVERY"
+            navigation_status = self._create_goal(task, delivery, stage)
 
             old_status = task.status
             task.status = "TRANSPORTING"
@@ -91,6 +97,53 @@ class TaskExecutor:
             event = self._status_event(db, task, old_status, task.status)
             self._commit(db, task, [event], navigation_status)
             return navigation_status, [event]
+
+    def complete_verified_unload(self, db, task, message: str):
+        """Complete an ARRIVED_AT_DELIVERY task after AI vision confirms unload at the target rack."""
+        with self._lock:
+            # Re-read committed state from DB inside the lock so two concurrent sessions
+            # cannot both observe ARRIVED_AT_DELIVERY and increment rack stock twice.
+            db.refresh(task)
+            if task.status != "ARRIVED_AT_DELIVERY":
+                raise TaskExecutorError(
+                    "Task must be in ARRIVED_AT_DELIVERY status for unload verification"
+                )
+
+            self._require_amr_robot(db, task)
+            navigation_status = self._cancel_owned_navigation(task.id)
+            old_status = task.status
+            task.status = "COMPLETED"
+            task.progress = 100
+            task.is_paused = False
+            task.cancel_requested = False
+            task.completed_at = datetime.utcnow()
+            task.updated_at = datetime.utcnow()
+            events = [
+                add_event(
+                    db=db,
+                    event_type="DELIVERY_VERIFIED",
+                    source="CV_UNLOAD_VERIFY",
+                    message=message,
+                    robot_id=task.robot_id,
+                    task_id=task.id,
+                ),
+                self._status_event(db, task, old_status, task.status),
+                add_event(
+                    db=db,
+                    event_type="TASK_COMPLETED",
+                    source="CV_UNLOAD_VERIFY",
+                    message=f"Task {task.task_code} completed after AI unload verification.",
+                    robot_id=task.robot_id,
+                    task_id=task.id,
+                ),
+            ]
+            _, inv_event = increment_location_stock(
+                db, task.dropoff_location_id, delta=1, task=task, source="CV_UNLOAD_VERIFY"
+            )
+            if inv_event is not None:
+                events.append(inv_event)
+            self._commit(db, task, events, navigation_status)
+            return navigation_status, events
 
     def complete_delivery(self, db, task):
         with self._lock:

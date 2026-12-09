@@ -1,0 +1,20 @@
+# Nguồn cấu hình duy nhất cho khay hàng tầng 3 & vùng đặt hàng AMR-01.
+# Lưu ý: Tấm mica tầng 3 cũ 20 × 20 cm KHÔNG CÒN DÙNG (đã thay bằng tấm 25 × 21 cm trắng mờ).
+# KHÔNG sửa nav2_real.yaml (footprint 25 × 21 cm đã bao trọn khay) và KHÔNG sửa cấu hình LiDAR
+# vì tầng 3 nằm hoàn toàn phía trên mặt phẳng quét LiDAR.
+
+TRAY_WIDTH_CM: 25.0       # tầng 3, chiều trái–phải robot, trùng cạnh dài ảnh
+TRAY_DEPTH_CM: 21.0       # tầng 3, chiều trước–sau robot
+LOWER_TIERS_CM: 20.0      # tầng 1–2 vẫn giữ 20 × 20 cm
+ZONE_WIDTH_CM: 21.0       # khung đỏ vùng đặt hàng
+ZONE_DEPTH_CM: 14.0
+CAMERA_HEIGHT_CM: 24.0    # khoảng cách ống kính → mặt khay
+VIEW_WIDTH_CM: 33.0       # vùng camera thấy ở mặt khay (chỉnh sau khi đo thước)
+VIEW_DEPTH_CM: 18.5
+MAX_ITEMS_PER_TRIP: 2
+MIN_ITEM_GAP_CM: 2.0
+
+# Cấu hình chụp & xoay khung hình (có thể ghi đè qua biến môi trường cùng tên)
+CAMERA_ROTATE: 0          # 0 / 90 / 180 / 270 độ, áp dụng ngay sau khi giải mã frame
+CAPTURE_SETTLE_SEC: 0.5   # độ trễ chờ robot đứng yên hẳn trước khi chụp
+CAPTURE_FLUSH_FRAMES: 3   # số frame bỏ đầu buffer để không lấy frame cũ
