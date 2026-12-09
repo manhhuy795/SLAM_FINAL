@@ -33,7 +33,7 @@ paths:
 - 5 M3 brass standoffs around LD14 were field-verified: 0 false hits `<= 0.35 m`, `> 93%` clear 360° FOV (only narrow 2–5° shadows) -> keep `exclude_sectors` empty by default unless chassis mechanics change.
 
 ## 4. Packaging & Deployment Rules
-- Raspberry Pi 5 LAN IP: `192.168.1.191` (`huy@192.168.1.191`).
+- Raspberry Pi 5 LAN IP: `192.168.1.192` (`huy@192.168.1.192`).
 - Enforce LF (`\n`) line endings on all `pi_bringup/*` files (`assert b'\r\n' not in raw`).
 - Any edit to `ros2_ws/src/<pkg>` requires `colcon build --packages-select <pkg>` on Pi 5 (`~/SLAM_KLTN_FINAL/ros2_ws`), whereas `pi_bringup/*` edits take effect immediately on `./start_robot.sh http://192.168.1.111:8000` (Windows backend LAN IP).
 - Pi autostarts the stack via systemd `amr-robot.service` (`pi_bringup/backend.env`: `BACKEND_URL`, `SLAM_MODE=localization`; git-ignored). NEVER run `./start_robot.sh` by hand while it is active (both stacks grab `/dev/ttyAMA2` + LiDAR and `pkill` each other): `sudo systemctl stop amr-robot.service` first, `sudo systemctl start` afterwards.

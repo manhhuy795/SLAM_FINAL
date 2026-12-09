@@ -100,11 +100,43 @@ function drawArenaOverlay(context, map, width, height, arena) {
   context.restore();
 }
 
-export function drawAmrMapLayer(context, map, pose, goal, path, overlay, trail = null, referencePath = null, arenaOverlay = null) {
+export function drawAmrMapLayer(
+  context,
+  map,
+  pose,
+  goal,
+  path,
+  overlay,
+  trail = null,
+  referencePath = null,
+  arenaOverlay = null,
+  scanPoints = null,
+) {
   const width = Number(map.width);
   const height = Number(map.height);
   if (arenaOverlay) {
     drawArenaOverlay(context, map, width, height, arenaOverlay);
+  }
+  if (
+    scanPoints
+    && (!scanPoints.frame_id || scanPoints.frame_id === map.frame_id)
+    && Array.isArray(scanPoints.points)
+    && scanPoints.points.length > 0
+  ) {
+    context.save();
+    const dotR = Math.max(1.1, Math.min(width, height) / 145);
+    context.fillStyle = "rgba(239, 68, 68, 0.92)";
+    for (const pair of scanPoints.points) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const sx = Number(pair[0]);
+      const sy = Number(pair[1]);
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) continue;
+      const marker = worldToCanvas(map, sx, sy, width, height);
+      context.beginPath();
+      context.arc(marker.x, marker.y, dotR, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.restore();
   }
   if (Array.isArray(referencePath) && referencePath.length > 1) {
     const validRef = referencePath.filter(

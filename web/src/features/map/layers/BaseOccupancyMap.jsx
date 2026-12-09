@@ -14,7 +14,7 @@ function occupancyColor(value) {
 }
 
 
-export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay }) {
+export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -47,10 +47,10 @@ export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail
     context.imageSmoothingEnabled = false;
     context.putImageData(image, 0, 0);
 
-    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay);
+    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints);
 
     return undefined;
-  }, [map, pose, goal, path, trail, referencePath, arenaOverlay]);
+  }, [map, pose, goal, path, trail, referencePath, arenaOverlay, scanPoints]);
 
   return <canvas ref={canvasRef} role="img" aria-label="SLAM occupancy grid and robot pose" />;
 }

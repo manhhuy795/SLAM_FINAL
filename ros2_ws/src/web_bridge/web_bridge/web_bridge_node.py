@@ -11,8 +11,9 @@ from urllib.parse import urlsplit
 import rclpy
 from action_msgs.msg import GoalStatus
 from diagnostic_msgs.msg import DiagnosticArray
-from geometry_msgs.msg import PoseStamped
-from nav2_msgs.action import NavigateToPose
+from builtin_interfaces.msg import Duration
+from geometry_msgs.msg import Point, PoseStamped, Twist
+from nav2_msgs.action import BackUp, NavigateToPose, Spin
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
@@ -25,6 +26,8 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+from .departure import DepartureConfig, departure_command, needs_departure, scan_clearances
+from .home_approach import HomeApproachConfig, HomeApproachSequence, is_home_goal, reverse_command
 from .scan_diagnostics import ScanDiagnostics, scan_status
 from .hardware_telemetry import parse_hardware_status, parse_odometry
 from .time_utils import ros_time_to_seconds, transform_timestamp
@@ -134,6 +137,38 @@ class _PersistentHttpClient:
                 pass
 
 
+def project_scan_to_map(
+    ranges,
+    angle_min,
+    angle_increment,
+    range_min,
+    range_max,
+    origin_x,
+    origin_y,
+    origin_yaw,
+    max_points=180,
+    max_range_m=4.5,
+):
+    """Project finite LaserScan beams into compact [[x, y], ...] points in map frame."""
+    if not ranges:
+        return []
+    r_min = max(0.16, float(range_min or 0.0))
+    r_max = min(float(max_range_m), float(range_max or max_range_m))
+    valid = []
+    for idx, raw_r in enumerate(ranges):
+        r = float(raw_r)
+        if not math.isfinite(r) or r < r_min or r > r_max:
+            continue
+        ang = float(origin_yaw) + float(angle_min) + idx * float(angle_increment)
+        x = float(origin_x) + r * math.cos(ang)
+        y = float(origin_y) + r * math.sin(ang)
+        valid.append([round(x, 3), round(y, 3)])
+    if max_points > 0 and len(valid) > max_points:
+        step = len(valid) / float(max_points)
+        valid = [valid[int(i * step)] for i in range(max_points)]
+    return valid
+
+
 class WebBridge(Node):
     def __init__(self):
         super().__init__("web_bridge")
@@ -155,6 +190,33 @@ class WebBridge(Node):
         self.declare_parameter("navigation_poll_period_sec", 0.2)
         self.declare_parameter("telemetry_source", "SIMULATION")
         self.declare_parameter("telemetry_only", False)
+        # Reverse-in HOME approach (see home_approach.py). Applied on HARDWARE only.
+        self.declare_parameter("home_reverse_approach", False)
+        self.declare_parameter("home_x", 0.0)
+        self.declare_parameter("home_y", 0.0)
+        self.declare_parameter("home_exit_yaw", 0.0)
+        self.declare_parameter("home_pre_distance", 0.40)
+        self.declare_parameter("home_align_tolerance", 0.12)
+        self.declare_parameter("home_backup_speed", 0.18)
+        self.declare_parameter("home_settle_still_sec", 0.6)
+        self.declare_parameter("home_settle_timeout_sec", 3.0)
+        self.declare_parameter("spin_action_name", "/spin")
+        self.declare_parameter("backup_action_name", "/backup")
+        # closed_loop: web_bridge steers the reverse onto HOME itself, publishing on the
+        # velocity_smoother input so velocity_smoother + collision_monitor still apply.
+        self.declare_parameter("home_reverse_mode", "closed_loop")
+        self.declare_parameter("home_reverse_speed", 0.18)
+        self.declare_parameter("home_reverse_max_w", 0.35)
+        self.declare_parameter("home_reverse_align_tolerance", 0.35)
+        self.declare_parameter("home_reverse_stall_sec", 1.5)
+        self.declare_parameter("cmd_vel_nav_topic", "/cmd_vel_nav")
+        # Nose-to-wall departure (departure.py): straight reverse before any new goal.
+        self.declare_parameter("depart_reverse", False)
+        self.declare_parameter("depart_scan_topic", "/scan_fixed")
+        self.declare_parameter("depart_trigger_front", 0.32)
+        self.declare_parameter("depart_target_front", 0.36)
+        self.declare_parameter("depart_max_distance", 0.15)
+        self.declare_parameter("depart_speed", 0.18)
 
         self.backend_url = str(
             self.get_parameter("backend_url").value
@@ -242,6 +304,71 @@ class WebBridge(Node):
             NavigateToPose,
             self.nav2_action_name,
         )
+        self.home_cfg = HomeApproachConfig(
+            enabled=(
+                bool(self.get_parameter("home_reverse_approach").value)
+                and self.telemetry_source == "HARDWARE"
+            ),
+            home_x=float(self.get_parameter("home_x").value),
+            home_y=float(self.get_parameter("home_y").value),
+            exit_yaw=float(self.get_parameter("home_exit_yaw").value),
+            pre_distance=float(self.get_parameter("home_pre_distance").value),
+            align_tolerance=float(self.get_parameter("home_align_tolerance").value),
+            backup_speed=float(self.get_parameter("home_backup_speed").value),
+            reverse_mode=str(self.get_parameter("home_reverse_mode").value),
+            reverse_speed=float(self.get_parameter("home_reverse_speed").value),
+            reverse_max_w=float(self.get_parameter("home_reverse_max_w").value),
+            reverse_align_tolerance=float(self.get_parameter("home_reverse_align_tolerance").value),
+        ).validate()
+        self.home_reverse_stall_sec = float(self.get_parameter("home_reverse_stall_sec").value)
+        self._home_reverse_timer = None
+        self.depart_cfg = DepartureConfig(
+            enabled=(
+                bool(self.get_parameter("depart_reverse").value)
+                and self.telemetry_source == "HARDWARE"
+            ),
+            trigger_front=float(self.get_parameter("depart_trigger_front").value),
+            target_front=float(self.get_parameter("depart_target_front").value),
+            max_distance=float(self.get_parameter("depart_max_distance").value),
+            speed=float(self.get_parameter("depart_speed").value),
+        ).validate()
+        self._depart_timer = None
+        self._depart_scan = None
+        self._depart_scan_time = None
+        if self.depart_cfg.enabled:
+            self.depart_scan_sub = self.create_subscription(
+                LaserScan, str(self.get_parameter("depart_scan_topic").value),
+                self._depart_scan_callback, qos_profile_sensor_data,
+            )
+            self.get_logger().info(
+                "Nose-to-wall departure enabled: front < %.2f m -> reverse <= %.2f m @ %.2f m/s"
+                % (self.depart_cfg.trigger_front, self.depart_cfg.max_distance, self.depart_cfg.speed)
+            )
+        self.cmd_vel_nav_pub = (
+            self.create_publisher(Twist, str(self.get_parameter("cmd_vel_nav_topic").value), 10)
+            if (self.home_cfg.enabled and self.home_cfg.reverse_mode == "closed_loop")
+            or self.depart_cfg.enabled else None
+        )
+        self.spin_client = ActionClient(
+            self, Spin, str(self.get_parameter("spin_action_name").value),
+        )
+        self.backup_client = ActionClient(
+            self, BackUp, str(self.get_parameter("backup_action_name").value),
+        )
+        self._home_seq = None
+        self._home_started = None
+        self._home_recoveries = 0
+        self._home_last_error_code = 0
+        self._home_settle_timer = None
+        self.home_settle_still_sec = float(self.get_parameter("home_settle_still_sec").value)
+        self.home_settle_timeout_sec = float(self.get_parameter("home_settle_timeout_sec").value)
+        if self.home_cfg.enabled:
+            self.get_logger().info(
+                "HOME reverse approach enabled (%s): pre-pose %.2f m along yaw %.2f, reverse @ %.2f m/s"
+                % (self.home_cfg.reverse_mode, self.home_cfg.pre_distance, self.home_cfg.exit_yaw,
+                   self.home_cfg.reverse_speed if self.home_cfg.reverse_mode == "closed_loop"
+                   else self.home_cfg.backup_speed)
+            )
         self._navigation_command = None
         self._navigation_goal_handle = None
         self._cancel_requested = False
@@ -265,6 +392,10 @@ class WebBridge(Node):
             float(self.get_parameter("scan_offline_sec").value),
         )
         self._last_pose = None
+        self._latest_scan_msg = None
+        self._last_scan_msg_monotonic = None
+        self._next_scan_points_publish = 0.0
+        self._scan_points_in_flight = False
         self._latest_hardware_status = None
         self._last_hardware_status = None
         self._latest_battery_voltage = None
@@ -383,7 +514,10 @@ class WebBridge(Node):
         self._last_map_received = time.monotonic()
 
     def _scan_callback(self, message):
-        self._scan.receive(message, time.monotonic())
+        now = time.monotonic()
+        self._scan.receive(message, now)
+        self._latest_scan_msg = message
+        self._last_scan_msg_monotonic = now
 
     def _hardware_status_callback(self, message):
         parsed = parse_hardware_status(message)
@@ -454,6 +588,37 @@ class WebBridge(Node):
         self._last_path_signature = signature
         self._enqueue("/api/ros/navigation/path", payload)
 
+    def _lookup_frame_pose(self, source_frame, stamp=None):
+        query_time = Time()
+        if stamp is not None:
+            try:
+                query_time = Time.from_msg(stamp)
+            except Exception:
+                query_time = Time()
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                self.map_frame,
+                source_frame,
+                query_time,
+            )
+        except TransformException:
+            if stamp is None:
+                return None
+            try:
+                transform = self.tf_buffer.lookup_transform(
+                    self.map_frame,
+                    source_frame,
+                    Time(),
+                )
+            except TransformException:
+                return None
+        translation = transform.transform.translation
+        return (
+            float(translation.x),
+            float(translation.y),
+            quaternion_to_yaw(transform.transform.rotation),
+        )
+
     def _lookup_pose(self):
         try:
             transform = self.tf_buffer.lookup_transform(
@@ -512,6 +677,43 @@ class WebBridge(Node):
             self._last_pose = pose
             if pose is not None:
                 self._enqueue("/api/ros/pose", pose)
+
+        if (
+            now >= self._next_scan_points_publish
+            and not self._scan_points_in_flight
+            and self._latest_scan_msg is not None
+            and self._last_scan_msg_monotonic is not None
+            and now - self._last_scan_msg_monotonic <= 0.3
+        ):
+            self._next_scan_points_publish = now + 0.33
+            scan_msg = self._latest_scan_msg
+            scan_header = getattr(scan_msg, "header", None)
+            scan_frame = getattr(scan_header, "frame_id", "") or self.robot_base_frame
+            scan_stamp = getattr(scan_header, "stamp", None)
+            tf_pose = self._lookup_frame_pose(scan_frame, stamp=scan_stamp)
+            if tf_pose is None and self._last_pose is not None:
+                tf_pose = (self._last_pose["x"], self._last_pose["y"], self._last_pose["yaw"])
+            if tf_pose is not None:
+                pts = project_scan_to_map(
+                    scan_msg.ranges,
+                    scan_msg.angle_min,
+                    scan_msg.angle_increment,
+                    scan_msg.range_min,
+                    scan_msg.range_max,
+                    tf_pose[0],
+                    tf_pose[1],
+                    tf_pose[2],
+                )
+                self._scan_points_in_flight = True
+                self._enqueue(
+                    "/api/ros/scan-points",
+                    {
+                        "frame_id": self.map_frame,
+                        "timestamp": time.time(),
+                        "points": pts,
+                    },
+                    self._scan_points_result,
+                )
 
         if now >= self._next_heartbeat:
             self._next_heartbeat = now + self.heartbeat_period
@@ -715,20 +917,320 @@ class WebBridge(Node):
         if managed and (not managed.reported.get("ready") or time.monotonic()-managed.report_time > 4):
             self._post_navigation_terminal(command["id"], "REJECTED", 0, "Map/localization not verified")
             return
+        if self._maybe_depart(command):
+            return
+        self._dispatch_navigation_goal(command)
+
+    def _depart_scan_callback(self, message):
+        self._depart_scan = message
+        self._depart_scan_time = time.monotonic()
+
+    def _depart_clearances(self):
+        if self._depart_scan is None or time.monotonic() - (self._depart_scan_time or 0.0) > 0.6:
+            return None, None
+        return scan_clearances(self._depart_scan, self.depart_cfg)
+
+    def _maybe_depart(self, command):
+        """Back straight out first when the nose is boxed in (see departure.py)."""
+        cfg = getattr(self, "depart_cfg", None)
+        if cfg is None or not cfg.enabled:
+            return False
+        front, back = self._depart_clearances()
+        if not needs_departure(cfg, front, back):
+            return False
+        self.get_logger().info(
+            "Departure: nose boxed in (front %.3f m, back %s) -> straight reverse"
+            % (front, "-" if back is None else "%.2f m" % back)
+        )
+        self._home_settle(lambda: self._start_departure(command))
+        return True
+
+    def _start_departure(self, command):
+        self._cancel_departure()
+        if self._navigation_command is not command:
+            return
+        cfg = self.depart_cfg
+        started = time.monotonic()
+        start_pose = self._current_pose_tuple()
+        state = {"moved": False, "slow_since": None}
+
+        def finish(reason):
+            self._cancel_departure()
+            self._publish_home_twist(0.0, 0.0)
+            if self._navigation_command is not command:
+                return
+            if self._cancel_requested:
+                self._post_navigation_terminal(command["id"], "CANCELLED", 0, "Cancelled during departure")
+                return
+            self.get_logger().info(f"Departure done: {reason}")
+            # Wheels still again before Nav2 may rotate/drive forward (REVERSAL latch).
+            self._home_settle(lambda: self._dispatch_navigation_goal(command)
+                              if self._navigation_command is command and not self._cancel_requested
+                              else self._post_navigation_terminal(command["id"], "CANCELLED", 0,
+                                                                  "Cancelled during departure"))
+
+        def tick():
+            if self._navigation_command is not command:
+                self._cancel_departure()
+                self._publish_home_twist(0.0, 0.0)
+                return
+            now = time.monotonic()
+            if self._cancel_requested:
+                return finish("cancelled")
+            if (self._latest_hardware_status or {}).get("emergency_stop"):
+                self._cancel_requested = True
+                return finish("hardware ESTOP/fault")
+            if now - started > cfg.time_allowance:
+                return finish("time allowance")
+            pose = self._current_pose_tuple()
+            front, back = self._depart_clearances()
+            if pose is None or start_pose is None or front is None:
+                return finish("no pose/scan")
+            travelled = math.hypot(pose[0] - start_pose[0], pose[1] - start_pose[1])
+            v, done, reason = departure_command(cfg, travelled, front, back)
+            if done:
+                return finish(f"{reason} (front {front:.3f} m, {travelled * 100:.1f} cm)")
+            odom = self._latest_odom or {}
+            fresh = self._last_odom is not None and now - self._last_odom < 0.5
+            if fresh and abs(float(odom.get("linear_mps") or 0.0)) > 0.05:
+                state["moved"] = True
+                state["slow_since"] = None
+            elif state["moved"] or now - started > 2.5:
+                state["slow_since"] = state["slow_since"] or now
+                if now - state["slow_since"] > 1.5:
+                    return finish("robot not moving (collision_monitor stop?)")
+            self._publish_home_twist(v, 0.0)
+
+        self._depart_timer = self.create_timer(
+            0.05, tick, clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
+
+    def _cancel_departure(self):
+        timer = getattr(self, "_depart_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self.destroy_timer(timer)
+            self._depart_timer = None
+
+    def _dispatch_navigation_goal(self, command):
+        self._home_seq = None
+        if is_home_goal(getattr(self, "home_cfg", HomeApproachConfig()), command["x"], command["y"]):
+            # Same backend API/command: web_bridge alone expands HOME into pre-pose -> Spin -> BackUp.
+            self._home_seq = HomeApproachSequence(self.home_cfg)
+            self._home_started = time.monotonic()
+            self._home_recoveries = 0
+            self._home_last_error_code = 0
+            self._run_home_step(self._home_seq.start(self._current_pose_tuple()))
+            return
+        self._send_nav_pose(float(command["x"]), float(command["y"]), float(command["yaw"]))
+
+    def _send_nav_pose(self, x, y, yaw):
         goal = NavigateToPose.Goal()
         goal.pose = PoseStamped()
         goal.pose.header.frame_id = self.map_frame
         goal.pose.header.stamp = self.get_clock().now().to_msg()
-        goal.pose.pose.position.x = float(command["x"])
-        goal.pose.pose.position.y = float(command["y"])
-        goal.pose.pose.orientation.z = math.sin(float(command["yaw"]) / 2.0)
-        goal.pose.pose.orientation.w = math.cos(float(command["yaw"]) / 2.0)
+        goal.pose.pose.position.x = float(x)
+        goal.pose.pose.position.y = float(y)
+        goal.pose.pose.orientation.z = math.sin(float(yaw) / 2.0)
+        goal.pose.pose.orientation.w = math.cos(float(yaw) / 2.0)
 
         send_future = self.nav_client.send_goal_async(
             goal,
             feedback_callback=self._feedback_callback,
         )
         send_future.add_done_callback(self._goal_response_callback)
+
+    def _current_pose_tuple(self):
+        pose = self._lookup_pose()
+        if pose is None:
+            return None
+        return (pose["x"], pose["y"], pose["yaw"])
+
+    def _home_elapsed(self):
+        return None if self._home_started is None else time.monotonic() - self._home_started
+
+    def _run_home_step(self, step):
+        command = self._navigation_command
+        if command is None or self._home_seq is None:
+            return
+        if self._cancel_requested:
+            self._post_navigation_terminal(command["id"], "CANCELLED", 0, "Cancelled during HOME approach")
+            return
+        self._navigation_goal_handle = None
+        logger = self.get_logger()
+        if step.kind == "succeeded":
+            pose = self._current_pose_tuple()
+            if pose is not None:
+                self._navigation_feedback["current_pose"] = {"x": pose[0], "y": pose[1], "yaw": pose[2]}
+                logger.info(
+                    "HOME reverse approach done: residual %.1f cm"
+                    % (100.0 * math.hypot(pose[0] - self.home_cfg.home_x, pose[1] - self.home_cfg.home_y))
+                )
+            self._navigation_feedback["distance_remaining"] = 0.0
+            self._post_navigation_terminal(command["id"], "SUCCEEDED", 0, "")
+            return
+        if step.kind == "failed":
+            self._post_navigation_terminal(command["id"], "FAILED", self._home_last_error_code, step.message)
+            return
+        if step.kind == "navigate":
+            if step.message:
+                logger.warning(f"HOME approach fallback to direct NavigateToPose: {step.message}")
+            self._send_nav_pose(step.x, step.y, step.yaw)
+            return
+        if step.kind == "reverse":
+            self._start_home_reverse(step.value)
+            return
+        if step.kind == "spin":
+            client = self.spin_client
+            goal = Spin.Goal()
+            goal.target_yaw = float(step.value)
+            goal.time_allowance = Duration(sec=int(self.home_cfg.spin_time_allowance))
+        else:
+            client = self.backup_client
+            goal = BackUp.Goal()
+            # nav2 BackUp drives -|target.x| at -|speed|; collision checks stay enabled.
+            goal.target = Point(x=float(step.value), y=0.0, z=0.0)
+            goal.speed = float(self.home_cfg.backup_speed)
+            goal.time_allowance = Duration(sec=int(self.home_cfg.backup_time_allowance))
+        if not client.server_is_ready():
+            self._advance_home(False, f"{step.kind} action server unavailable")
+            return
+        logger.info(f"HOME approach: {step.kind} {step.value:+.3f}")
+        send_future = client.send_goal_async(goal, feedback_callback=self._home_behavior_feedback)
+        send_future.add_done_callback(self._goal_response_callback)
+
+    def _home_settle(self, continuation):
+        """Run continuation once odom has been still for home_settle_still_sec (or timeout)."""
+        self._cancel_home_settle()
+        started = time.monotonic()
+        state = {"still_since": None}
+
+        def tick():
+            if self._navigation_command is None:
+                self._cancel_home_settle()
+                return
+            now = time.monotonic()
+            odom = self._latest_odom or {}
+            fresh = self._last_odom is not None and now - self._last_odom < 0.5
+            still = (
+                fresh
+                and abs(float(odom.get("linear_mps") or 0.0)) < 0.01
+                and abs(float(odom.get("angular_radps") or 0.0)) < 0.05
+            )
+            if still:
+                state["still_since"] = state["still_since"] or now
+            else:
+                state["still_since"] = None
+            settled = still and now - state["still_since"] >= self.home_settle_still_sec
+            if settled or self._cancel_requested or now - started >= self.home_settle_timeout_sec:
+                if not settled and not self._cancel_requested:
+                    self.get_logger().warning("HOME approach: robot not still after settle timeout")
+                self._cancel_home_settle()
+                continuation()
+
+        self._home_settle_timer = self.create_timer(
+            0.1, tick, clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
+
+    def _start_home_reverse(self, along):
+        """Closed-loop reverse onto HOME (20 Hz) through /cmd_vel_nav.
+
+        Starts only after _home_settle (wheels still), so the ESP32 never sees a sign change
+        on a moving wheel. reverse_command keeps v constant (-speed) and |w| <= max_w, so
+        both wheels stay inside [0.125, 0.24] m/s with the same sign the whole time.
+        """
+        self._cancel_home_reverse()
+        cfg = self.home_cfg
+        started = time.monotonic()
+        allowance = min(cfg.backup_time_allowance, 3.0 + 2.0 * along / cfg.reverse_speed)
+        state = {"moved": False, "slow_since": None}
+        self.get_logger().info(f"HOME approach: reverse {along:+.3f} (closed loop)")
+
+        def finish(ok, message=""):
+            self._cancel_home_reverse()
+            self._publish_home_twist(0.0, 0.0)
+            if self._navigation_command is None or self._home_seq is None:
+                return
+            if not ok:
+                self.get_logger().warning(f"HOME approach: reverse stopped: {message}")
+            self._home_settle(lambda: self._advance_home(ok, message))
+
+        def tick():
+            if self._navigation_command is None or self._home_seq is None:
+                self._cancel_home_reverse()
+                self._publish_home_twist(0.0, 0.0)
+                return
+            now = time.monotonic()
+            if self._cancel_requested:
+                return finish(False, "cancelled")
+            if (self._latest_hardware_status or {}).get("emergency_stop"):
+                # Same interlock as the status callback: end the command, no retry/fallback.
+                self._cancel_requested = True
+                return finish(False, "hardware ESTOP/fault")
+            if now - started > allowance:
+                return finish(False, f"time allowance {allowance:.1f} s exceeded")
+            pose = self._current_pose_tuple()
+            if pose is None:
+                return finish(False, "no map pose")
+            v, w, done = reverse_command(cfg, pose)
+            if done:
+                return finish(True)
+            # collision_monitor (or a stall) holding the robot: odom stays ~0 after it moved,
+            # or never starts once the ~1 s actuation latency is long past.
+            odom = self._latest_odom or {}
+            speed = abs(float(odom.get("linear_mps") or 0.0))
+            fresh = self._last_odom is not None and now - self._last_odom < 0.5
+            if fresh and speed > 0.05:
+                state["moved"] = True
+                state["slow_since"] = None
+            elif state["moved"] or now - started > 2.5:
+                state["slow_since"] = state["slow_since"] or now
+                if now - state["slow_since"] > self.home_reverse_stall_sec:
+                    return finish(False, "robot not moving (collision_monitor stop?)")
+            self._publish_home_twist(v, w)
+
+        self._home_reverse_timer = self.create_timer(
+            0.05, tick, clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
+
+    def _publish_home_twist(self, v, w):
+        if self.cmd_vel_nav_pub is None:
+            return
+        msg = Twist()
+        msg.linear.x = float(v)
+        msg.angular.z = float(w)
+        self.cmd_vel_nav_pub.publish(msg)
+
+    def _cancel_home_reverse(self):
+        timer = getattr(self, "_home_reverse_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self.destroy_timer(timer)
+            self._home_reverse_timer = None
+
+    def _cancel_home_settle(self):
+        timer = getattr(self, "_home_settle_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self.destroy_timer(timer)
+            self._home_settle_timer = None
+
+    def _advance_home(self, succeeded, message="", error_code=0):
+        if self._home_seq is None or self._navigation_command is None:
+            return
+        self._home_last_error_code = int(error_code)
+        self._run_home_step(self._home_seq.on_result(succeeded, self._current_pose_tuple(), message))
+
+    def _home_behavior_feedback(self, _feedback_message):
+        feedback = dict(self._navigation_feedback)
+        pose = self._current_pose_tuple()
+        if pose is not None:
+            feedback["current_pose"] = {"x": pose[0], "y": pose[1], "yaw": pose[2]}
+            feedback["distance_remaining"] = math.hypot(
+                pose[0] - self.home_cfg.home_x, pose[1] - self.home_cfg.home_y,
+            )
+        feedback["navigation_time"] = self._home_elapsed()
+        self._navigation_feedback = feedback
 
     def _goal_response_callback(self, future):
         command = self._navigation_command
@@ -738,6 +1240,9 @@ class WebBridge(Node):
         try:
             goal_handle = future.result()
         except Exception as error:
+            if getattr(self, "_home_seq", None) is not None:
+                self._advance_home(False, str(error))
+                return
             self._post_navigation_terminal(
                 command_id,
                 "FAILED",
@@ -747,6 +1252,9 @@ class WebBridge(Node):
             return
 
         if not goal_handle.accepted:
+            if getattr(self, "_home_seq", None) is not None:
+                self._advance_home(False, "Nav2 rejected a HOME approach step")
+                return
             self._post_navigation_terminal(
                 command_id,
                 "REJECTED",
@@ -768,24 +1276,29 @@ class WebBridge(Node):
     def _feedback_callback(self, feedback_message):
         feedback = feedback_message.feedback
         current = feedback.current_pose.pose
+        recoveries = max(0, int(feedback.number_of_recoveries))
+        navigation_time = (
+            float(feedback.navigation_time.sec)
+            + float(feedback.navigation_time.nanosec) * 1e-9
+        )
+        distance_remaining = self._finite_or_none(feedback.distance_remaining)
+        home_seq = getattr(self, "_home_seq", None)
+        if home_seq is not None:
+            # One HOME command = several Nav2 actions: report cumulative time/recoveries.
+            recoveries += self._home_recoveries
+            navigation_time = self._home_elapsed()
+            if distance_remaining is not None and home_seq.phase == HomeApproachSequence.NAV_PRE:
+                distance_remaining += self.home_cfg.pre_distance
         self._navigation_feedback = {
             "error_message": self._navigation_feedback.get("error_message", ""),
-            "distance_remaining": self._finite_or_none(
-                feedback.distance_remaining
-            ),
+            "distance_remaining": distance_remaining,
             "current_pose": {
                 "x": float(current.position.x),
                 "y": float(current.position.y),
                 "yaw": quaternion_to_yaw(current.orientation),
             },
-            "navigation_time": (
-                float(feedback.navigation_time.sec)
-                + float(feedback.navigation_time.nanosec) * 1e-9
-            ),
-            "number_of_recoveries": max(
-                0,
-                int(feedback.number_of_recoveries),
-            ),
+            "navigation_time": navigation_time,
+            "number_of_recoveries": recoveries,
         }
 
     def _cancel_response_callback(self, future, command_id):
@@ -818,18 +1331,33 @@ class WebBridge(Node):
                 state = "CANCELLED"
             elif (
                 result_wrapper.status == GoalStatus.STATUS_SUCCEEDED
-                and int(result.error_code) == 0
+                and int(getattr(result, "error_code", 0)) == 0
             ):
                 state = "SUCCEEDED"
             else:
                 state = "FAILED"
+            error_code = int(getattr(result, "error_code", 0))
+            error_msg = str(getattr(result, "error_msg", ""))
+            home_seq = getattr(self, "_home_seq", None)
+            if home_seq is not None and state != "CANCELLED":
+                if home_seq.phase in (HomeApproachSequence.NAV_PRE, HomeApproachSequence.FALLBACK):
+                    # Bank this NavigateToPose's recoveries before the next step starts.
+                    self._home_recoveries = int(
+                        self._navigation_feedback.get("number_of_recoveries") or 0
+                    )
+                succeeded = state == "SUCCEEDED"
+                # Measure only once the robot stands still (coasting Spin -> pivoting BackUp).
+                self._home_settle(
+                    lambda: self._advance_home(succeeded, error_msg, error_code)
+                )
+                return
             if state == "SUCCEEDED":
                 self._navigation_feedback["distance_remaining"] = 0.0
             self._post_navigation_terminal(
                 command_id,
                 state,
-                int(result.error_code),
-                str(result.error_msg),
+                error_code,
+                error_msg,
             )
         except Exception as error:
             self._post_navigation_terminal(
@@ -877,6 +1405,8 @@ class WebBridge(Node):
         error_code,
         error_message,
     ):
+        if getattr(self, "_home_seq", None) is not None and self._home_started is not None:
+            self._navigation_feedback["navigation_time"] = self._home_elapsed()
         payload = {
             "command_id": command_id,
             "state": state,
@@ -905,6 +1435,15 @@ class WebBridge(Node):
         self._cancel_in_flight = False
         self._navigation_command = None
         self._last_path_signature = None
+        self._home_seq = None
+        self._home_started = None
+        self._cancel_home_settle()
+        if getattr(self, "_home_reverse_timer", None) is not None:
+            self._cancel_home_reverse()
+            self._publish_home_twist(0.0, 0.0)
+        if getattr(self, "_depart_timer", None) is not None:
+            self._cancel_departure()
+            self._publish_home_twist(0.0, 0.0)
 
     @staticmethod
     def _finite_or_none(value):
@@ -916,8 +1455,11 @@ class WebBridge(Node):
             self._sent_map_hash = self._queued_map_hash
         self._queued_map_hash = None
 
+    def _scan_points_result(self, _success):
+        self._scan_points_in_flight = False
+
     def _enqueue(self, endpoint, payload, callback=None):
-        if endpoint in {"/api/ros/state", "/api/ros/hardware-telemetry"}:
+        if endpoint in {"/api/ros/state", "/api/ros/hardware-telemetry", "/api/ros/scan-points"}:
             payload = {**payload, "_queued_at": time.monotonic()}
         try:
             self._outbox.put_nowait((endpoint, payload, callback))
@@ -936,6 +1478,17 @@ class WebBridge(Node):
             try:
                 endpoint, payload, callback = self._outbox.get(timeout=0.2)
             except queue.Empty:
+                continue
+
+            if endpoint == "/api/ros/scan-points":
+                delay = max(0.0, time.monotonic() - payload.pop("_queued_at"))
+                if delay > 0.5:
+                    if callback is not None:
+                        callback(False)
+                    continue
+                success = self._post_json(endpoint, payload)
+                if callback is not None:
+                    callback(success)
                 continue
 
             if endpoint in {"/api/ros/state", "/api/ros/hardware-telemetry"}:

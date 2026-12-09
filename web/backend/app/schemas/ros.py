@@ -43,6 +43,22 @@ class RosPosePayload(BaseModel):
     yaw: float
 
 
+class RosScanPointsPayload(BaseModel):
+    frame_id: str = "map"
+    timestamp: float = Field(default_factory=time)
+    points: list[list[float]] = Field(default_factory=list, max_length=720)
+
+    @field_validator("points")
+    @classmethod
+    def validate_points(cls, value):
+        cleaned = []
+        for pt in value:
+            if len(pt) != 2 or not (isfinite(pt[0]) and isfinite(pt[1])):
+                raise ValueError("Each scan point must be a finite [x, y] pair")
+            cleaned.append([float(pt[0]), float(pt[1])])
+        return cleaned
+
+
 class AmrHardwareDiagnostics(BaseModel):
     serial_connected: bool | None = None
     encoder_online: bool | None = None
@@ -208,3 +224,26 @@ class NavigationPathPayload(BaseModel):
     command_id: int = Field(gt=0)
     frame_id: str = "map"
     poses: list[NavigationPathPose]
+
+
+class NavBenchmarkRow(BaseModel):
+    station: str = Field(min_length=1, max_length=64)
+    stage: str | None = Field(default=None, max_length=80)
+    state: str = Field(default="SUCCEEDED", max_length=32)
+    target_x: float | None = None
+    target_y: float | None = None
+    actual_x: float | None = None
+    actual_y: float | None = None
+    dx_cm: float | None = None
+    dy_cm: float | None = None
+    err_cm: float | None = None
+    time_s: float | None = None
+    recoveries: int = Field(default=0, ge=0, le=500)
+
+
+class NavBenchmarkRequest(BaseModel):
+    route_id: str = Field(default="custom", max_length=64)
+    route_label: str = Field(default="Navigation Benchmark", max_length=160)
+    outcome: str = Field(default="COMPLETED", max_length=32)
+    tolerance_cm: float = Field(default=6.0, gt=0.0, le=100.0)
+    rows: list[NavBenchmarkRow] = Field(min_length=1, max_length=500)

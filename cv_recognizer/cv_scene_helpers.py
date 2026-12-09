@@ -55,8 +55,8 @@ class _SceneHelperMixin:
                 continue
 
             area_b = bw * bh
-            # Loại bỏ box ảo bao trùm gần toàn bộ mặt khay trống (> 70% diện tích ảnh)
-            if area_b > 0.70 * max(1, h_img * w_img):
+            # Loại bỏ box ảo bao trùm toàn bộ mặt khay trống (>85% hoặc >70% khi độ tin cậy yếu)
+            if area_b > 0.85 * max(1, h_img * w_img) or (area_b > 0.70 * max(1, h_img * w_img) and conf < 0.40):
                 continue
             overlap = False
             split_cand = None
@@ -289,8 +289,10 @@ class _SceneHelperMixin:
                     and 2 <= short <= 0.16 * long and area >= 0.50 * short * long):
                 continue
             x, y, bw, bh = cv2.boundingRect(contour)
-            # A clipped pencil is valid; long strips confined to a side wall are not cargo.
+            # A clipped pencil is valid; long strips confined to a side wall or flat top/bottom border are not cargo.
             if x + bw / 2 < 0.05 * w or x + bw / 2 > 0.95 * w:
+                continue
+            if (y + bh / 2 < 0.035 * h or y + bh / 2 > 0.965 * h) and bh < 0.06 * h:
                 continue
             mask = np.zeros((h, w), np.uint8)
             cv2.drawContours(mask, [contour], -1, 1, -1)

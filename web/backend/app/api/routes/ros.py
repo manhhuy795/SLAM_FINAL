@@ -1,4 +1,5 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.deps import get_db
@@ -7,16 +8,23 @@ from app.models.robot import Robot
 from app.models.task import Task
 from app.schemas.ros import (
     AmrHardwareControlRequest,
+    NavBenchmarkRequest,
     NavigationGoal,
     NavigationPathPayload,
     NavigationStatusUpdate,
     RosMapPayload,
     RosPosePayload,
+    RosScanPointsPayload,
     RosStatusPayload,
     AmrHardwareTelemetryPayload,
 )
 from app.services.fleet_coordinator import fleet_coordinator
 from app.services.inventory import build_inventory_snapshot
+from app.services.nav_benchmark import (
+    list_benchmark_reports,
+    resolve_benchmark_artifact,
+    save_benchmark_report,
+)
 from app.services.navigation import navigation_state
 from app.services.realtime import queue_broadcast, queue_event
 from app.services.ros_state import ros_state
@@ -97,6 +105,25 @@ def update_ros_map(
 @router.get("/pose")
 def get_ros_pose():
     return ros_state.get_pose()
+
+
+@router.get("/scan-points")
+def get_ros_scan_points():
+    return ros_state.get_scan_points()
+
+
+@router.post("/scan-points")
+def update_ros_scan_points(
+    data: RosScanPointsPayload,
+    background_tasks: BackgroundTasks,
+):
+    payload = ros_state.set_scan_points(data.model_dump())
+    queue_broadcast(
+        background_tasks,
+        "LIDAR_SCAN_UPDATED",
+        payload,
+    )
+    return payload
 
 
 @router.post("/pose")
@@ -313,3 +340,39 @@ def update_navigation_path(
         payload,
     )
     return payload
+
+
+@router.post("/navigation/benchmark-report")
+def create_navigation_benchmark_report(data: NavBenchmarkRequest):
+    try:
+        return save_benchmark_report(data.model_dump())
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@router.get("/navigation/benchmark-reports")
+def get_navigation_benchmark_reports(limit: int = 12):
+    clamped = max(1, min(int(limit), 50))
+    return {"reports": list_benchmark_reports(limit=clamped)}
+
+
+@router.get("/navigation/benchmark-reports/{run_id}/chart.png")
+def get_navigation_benchmark_chart(run_id: str):
+    try:
+        path = resolve_benchmark_artifact(run_id, "benchmark_report.png")
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return FileResponse(path, media_type="image/png", filename=f"{run_id}.png")
+
+
+@router.get("/navigation/benchmark-reports/{run_id}/arrivals.csv")
+def get_navigation_benchmark_csv(run_id: str):
+    try:
+        path = resolve_benchmark_artifact(run_id, "arrivals.csv")
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return FileResponse(path, media_type="text/csv", filename=f"{run_id}_arrivals.csv")

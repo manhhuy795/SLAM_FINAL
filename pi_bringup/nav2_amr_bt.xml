@@ -1,0 +1,56 @@
+<!--
+  AMR-01 Nav2 Behavior Tree (derived from Jazzy navigate_to_pose_w_replanning_and_recovery.xml).
+  Flight log 2026-12-09 (78 legs): 488/556 "collision ahead" were static walls at a station
+  (robot stopped, nose +0.21 m against the wall), so clearing the costmap never helped and
+  Spin 1.57 failed 8/11 (0.25 m nose sweep). Recovery order is therefore:
+    1. ClearLocalCostmap -> BackUp 0.15 m @ 0.18 m/s (wheel speed inside {0} U [0.125, 0.24]).
+       Jazzy 1.3.13 BackUp has no disable_collision_checks and also checks the CURRENT pose:
+       with the +0.21 m nose parked on a lethal cell it aborts at 0.00 s (DE_DO_2 run
+       2026-12-09 20:44: 3x "Collision Ahead" with 1.8 m free behind -> Goal failed).
+       Clearing first lets it start; the rear stays guarded by collision_monitor's
+       translation_backward polygon, and the ~1 s wheel start latency lets the costmap refill.
+    2. Clear local + global costmaps (only for genuinely transient marks)
+    3. Wait 1.5 s
+  FollowPath has no extra ClearLocalCostmap retry: the local costmap has no static layer,
+  so clearing it hid real walls for ~0.1-0.2 s and just re-ran the same collision.
+-->
+<root BTCPP_format="4" main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="10" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+        <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+            <Sequence>
+              <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+          </RecoveryNode>
+        </RateController>
+        <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+      </PipelineSequence>
+      <Sequence>
+        <Fallback>
+          <WouldAControllerRecoveryHelp error_code="{follow_path_error_code}"/>
+          <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+        </Fallback>
+        <ReactiveFallback name="RecoveryFallback">
+          <GoalUpdated/>
+          <RoundRobin name="RecoveryActions">
+            <Sequence name="ClearThenBackUp">
+              <ClearEntireCostmap name="ClearLocalCostmap-BeforeBackUp" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <BackUp backup_dist="0.15" backup_speed="0.18" error_code_id="{backup_code_id}"/>
+            </Sequence>
+            <Sequence name="ClearingActions">
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+            <Wait wait_duration="1.5"/>
+          </RoundRobin>
+        </ReactiveFallback>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

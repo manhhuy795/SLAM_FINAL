@@ -1,9 +1,9 @@
 import BaseOccupancyMap from './BaseOccupancyMap';
 
-export default function SlamMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay }) {
+export default function SlamMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints }) {
   return (
     <div className="map-canvas slam-map-canvas">
-      <BaseOccupancyMap map={map} pose={pose} goal={goal} path={path} overlay={overlay} trail={trail} referencePath={referencePath} arenaOverlay={arenaOverlay} />
+      <BaseOccupancyMap map={map} pose={pose} goal={goal} path={path} overlay={overlay} trail={trail} referencePath={referencePath} arenaOverlay={arenaOverlay} scanPoints={scanPoints} />
       {overlay}
       {!overlay && <div className="slam-map-meta">
         {map.name && <span>{map.name} · </span>}

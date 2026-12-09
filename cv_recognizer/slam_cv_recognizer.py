@@ -114,17 +114,62 @@ class SLAMCVRecognizer(_SceneHelperMixin, _OpenSetSegmentationMixin):
                 print(f"  - [WARN] Không thể nạp FastSAM-s ({exc}), dùng chế độ dự phòng.")
         print("[SLAMCVRecognizer] Sẵn sàng nhận diện đa vật thể!\n")
 
+    @staticmethod
+    def _detect_uniform_padding_roi(img_bgr: np.ndarray) -> Tuple[int, int, int, int]:
+        """Tự động phát hiện và tách khung ảnh thật khi đầu vào có viền đệm màu đơn sắc đồng nhất (zoom-out ảo / letterbox)."""
+        h, w = img_bgr.shape[:2]
+        if h < 80 or w < 80:
+            return (0, 0, w, h)
+        strips = np.concatenate([
+            img_bgr[:2, :, :].reshape(-1, 3),
+            img_bgr[-2:, :, :].reshape(-1, 3),
+            img_bgr[:, :2, :].reshape(-1, 3),
+            img_bgr[:, -2:, :].reshape(-1, 3),
+        ], axis=0)
+        pad_bgr = np.median(strips, axis=0).astype(np.int16)
+        edge_match = np.mean(np.max(np.abs(strips.astype(np.int16) - pad_bgr), axis=1) <= 6)
+        if edge_match < 0.92:
+            return (0, 0, w, h)
+
+        non_pad = np.max(np.abs(img_bgr.astype(np.int16) - pad_bgr), axis=2) > 8
+        row_frac = non_pad.mean(axis=1)
+        col_frac = non_pad.mean(axis=0)
+        ys = np.where(row_frac >= 0.02)[0]
+        xs = np.where(col_frac >= 0.02)[0]
+        if len(ys) < 64 or len(xs) < 64:
+            return (0, 0, w, h)
+
+        ry1, ry2 = int(ys[0]), int(ys[-1]) + 1
+        rx1, rx2 = int(xs[0]), int(xs[-1]) + 1
+        rw, rh = rx2 - rx1, ry2 - ry1
+        area_ratio = float(rw * rh) / float(w * h)
+        if rw < 64 or rh < 64 or area_ratio > 0.88 or area_ratio < 0.08:
+            return (0, 0, w, h)
+        outer_mask = np.ones((h, w), dtype=bool)
+        outer_mask[ry1:ry2, rx1:rx2] = False
+        if float(np.mean(~non_pad[outer_mask])) < 0.96:
+            return (0, 0, w, h)
+        if float(non_pad[ry1:ry2, rx1:rx2].mean()) < 0.35:
+            return (0, 0, w, h)
+        inner_gray = cv2.cvtColor(img_bgr[ry1:ry2, rx1:rx2], cv2.COLOR_BGR2GRAY)
+        if float(inner_gray.std()) < 12.0 or len(np.unique(inner_gray)) < 40:
+            return (0, 0, w, h)
+        return (rx1, ry1, rx2, ry2)
+
     def recognize_scene(
         self, img_bgr: np.ndarray, pad_ratio: float = 0.0, detect_foreign_objects: bool = True
     ) -> Tuple[List[Dict[str, Any]], np.ndarray, float]:
         """Nhận diện toàn bộ vật thể trên 1 khung cảnh khay hàng (bao gồm phát hiện vật thể lạ)."""
         t0 = time.perf_counter()
         img_bgr = self._normalize_bgr_frame(img_bgr)
-        h_img, w_img = img_bgr.shape[:2]
         original = img_bgr
+        rx1, ry1, rx2, ry2 = self._detect_uniform_padding_roi(original)
+        orig_roi = original[ry1:ry2, rx1:rx2]
+        img_bgr = orig_roi
+        h_img, w_img = img_bgr.shape[:2]
         if max(w_img, h_img) > 1024:
             scale = 1024 / max(w_img, h_img)
-            img_bgr = cv2.resize(original, (max(1, round(w_img * scale)), max(1, round(h_img * scale))),
+            img_bgr = cv2.resize(orig_roi, (max(1, round(w_img * scale)), max(1, round(h_img * scale))),
                                  interpolation=cv2.INTER_AREA)
             h_img, w_img = img_bgr.shape[:2]
         balanced = self._balance_tray_illumination(img_bgr)
@@ -293,12 +338,16 @@ class SLAMCVRecognizer(_SceneHelperMixin, _OpenSetSegmentationMixin):
             detected_objects = filtered_objs
 
         # Đánh lại số thứ tự và ghi log tiếng Việt chi tiết cho từng vật thể
+        rh, rw = orig_roi.shape[:2]
         for i_obj, info in enumerate(detected_objects, 1):
             info["object_id"] = i_obj
             x1, y1, x2, y2 = info["bbox"]
-            oh, ow = original.shape[:2]
-            info["bbox"] = [round(x1 * ow / w_img), round(y1 * oh / h_img),
-                            round(x2 * ow / w_img), round(y2 * oh / h_img)]
+            info["bbox"] = [
+                rx1 + round(x1 * rw / w_img),
+                ry1 + round(y1 * rh / h_img),
+                rx1 + round(x2 * rw / w_img),
+                ry1 + round(y2 * rh / h_img),
+            ]
             info["vietnamese_log"] = format_vietnamese_log(info)
 
         # 7. Vẽ bounding box công nghệ cao lên ảnh kết quả

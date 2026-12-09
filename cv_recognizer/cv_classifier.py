@@ -129,9 +129,17 @@ class HybridObjectClassifier:
             fills = {cls: float(np.mean(m)) for cls, m in reference_color_masks(crop_bgr).items()}
             color_class = max(fills, key=fills.get)
             color_fill = fills[color_class]
-            shape_support = (color_class == "rectangular_box"
-                             and ((geo.right_angles_count >= 3 and geo.extent >= 0.75)
-                                  or (geo.right_angles_count >= 2 and geo.extent >= 0.90)))
+            shape_support = (
+                (color_class == "rectangular_box"
+                 and ((geo.right_angles_count >= 3 and geo.extent >= 0.75)
+                      or (geo.right_angles_count >= 2 and geo.extent >= 0.90)))
+                or (color_class == "triangular_prism"
+                    and color_fill >= 0.45
+                    and geo.right_angles_count >= 2
+                    and geo.extent >= 0.78
+                    and geo.solidity >= 0.92
+                    and geo.interior_clutter_ratio < 0.04)
+            )
             supported_cargo = (color_fill >= 0.35 and proto_sim >= 0.40
                                and geo.solidity >= 0.90 and geo.extent >= 0.55
                                and (shape_support or (color_class == IDX_TO_CLASS[nn_cls_id] and nn_conf >= 0.85)))

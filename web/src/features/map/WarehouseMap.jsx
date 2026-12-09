@@ -7,6 +7,7 @@ import {
   getRobots,
   getRosMap,
   getRosPose,
+  getRosScanPoints,
   getRosState,
   getTasks,
 } from '../../services/api';
@@ -41,6 +42,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
   const [editingMap, setEditingMap] = useState(false);
   const [mapSourceBusy, setMapSourceBusy] = useState(false);
   const [slamPose, setSlamPose] = useState(null);
+  const [scanPoints, setScanPoints] = useState(null);
+  const [scanReceivedAt, setScanReceivedAt] = useState(0);
+  const [showLidarScan, setShowLidarScan] = useState(true);
   const [poseTrail, setPoseTrail] = useState([]);
   const [showArenaOverlay, setShowArenaOverlay] = useState(true);
   const [slamStatus, setSlamStatus] = useState(null);
@@ -66,6 +70,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           statusData,
           navigationStatusData,
           navigationPathData,
+          scanPointsData,
         ] = await Promise.all([
           getLocations(),
           getRobots(),
@@ -75,6 +80,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           getRosState(),
           getNavigationStatus(),
           getNavigationPath(),
+          getRosScanPoints().catch(() => null),
         ]);
 
         if (cancelled) {
@@ -89,6 +95,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         setSlamStatus(receiveRosStatus(statusData));
         setNavigationStatus(navigationStatusData);
         setNavigationPath(navigationPathData);
+        setScanPoints(scanPointsData);
+        if (scanPointsData) setScanReceivedAt(performance.now());
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -182,6 +190,11 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         setSlamPose(message.data);
       }
 
+      if (message.type === 'LIDAR_SCAN_UPDATED') {
+        setScanPoints(message.data);
+        setScanReceivedAt(performance.now());
+      }
+
       if (message.type === 'SLAM_STATUS_UPDATED') {
         setSlamStatus(receiveRosStatus(message.data));
       }
@@ -248,6 +261,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
     slamStatus,
     statusNow
   );
+  const activeScanPoints = scanPoints && scanReceivedAt > 0 && (statusNow - scanReceivedAt) <= 2000
+    ? scanPoints
+    : null;
 
   const view = mapView(mapMode, slamMap, savedMap, slamPose, navigationStatus?.goal, navigationPath);
   const agvSharedPose = agvState?.connected && mapMode === 'saved' && savedMap
@@ -324,8 +340,25 @@ export default function WarehouseMap({ referencePath = null } = {}) {
               <span style={{ width: 16, height: 3, background: '#facc15', display: 'inline-block', borderRadius: 2 }} />
               Sa bàn kho (1.455×1.625m)
             </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 8, height: 8, background: '#ef4444', display: 'inline-block', borderRadius: '50%' }} />
+              Vật cản LiDAR sống ({activeScanPoints?.points?.length ?? 0} điểm)
+            </span>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="secondary-button"
+              style={{
+                padding: '4px 10px',
+                fontSize: 12,
+                borderColor: showLidarScan ? '#ef4444' : undefined,
+                color: showLidarScan ? '#b91c1c' : undefined,
+              }}
+              onClick={() => setShowLidarScan((v) => !v)}
+            >
+              {showLidarScan ? 'Ẩn tia LiDAR' : 'Hiện tia LiDAR'}
+            </button>
             <button
               type="button"
               className="secondary-button"
@@ -391,7 +424,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
       ) : mapMode === 'saved' && view.map ? (
         <MapEditor key={view.map.id} agvPose={agvSharedPose} pose={savedRosVisible ? slamPose : null} goal={savedGoal} path={savedGoal ? navigationPath : null} sourceBusy={mapSourceBusy} map={view.map} onEditingChange={setEditingMap} />
       ) : view.map ? (
-        <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={showArenaOverlay ? WAREHOUSE_ARENA_OVERLAY : null} />
+        <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={showArenaOverlay ? WAREHOUSE_ARENA_OVERLAY : null} scanPoints={showLidarScan ? activeScanPoints : null} />
       ) : (
       <FallbackWarehouseMap locations={locations} robots={robots} tasks={tasks} />
       )}

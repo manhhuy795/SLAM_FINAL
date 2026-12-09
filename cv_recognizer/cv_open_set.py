@@ -190,7 +190,9 @@ class _OpenSetSegmentationMixin:
         # shortcut: wall geometry assumes this top-down tray view; recalibrate after moving the camera.
         wall_mask = np.zeros((h, w), np.uint8)
         balanced = self._balance_tray_illumination(img_bgr)
-        saturation = cv2.cvtColor(balanced, cv2.COLOR_BGR2HSV)[:, :, 1]
+        balanced_hsv = cv2.cvtColor(balanced, cv2.COLOR_BGR2HSV)
+        saturation = balanced_hsv[:, :, 1]
+        brightness_v = balanced_hsv[:, :, 2]
         cargo_top = min((box[1] for box, conf in detections if conf >= 0.35), default=0)
         rear_limit = 0
         if result.masks is not None:
@@ -207,7 +209,7 @@ class _OpenSetSegmentationMixin:
                         rear_limit = max(rear_limit, y + bh)
                 if area >= 0.18 * h * w:
                     surfaces.append((mask[::4, ::4].copy(), conf))
-                if conf >= 0.50 and 0.002 * h * w <= area <= 0.35 * h * w and min(bw, bh) >= 0.025 * min(h, w):
+                if conf >= 0.50 and 0.002 * h * w <= area <= 0.60 * h * w and min(bw, bh) >= 0.025 * min(h, w):
                     proposals.append(((x, y, x + bw, y + bh), mask, conf, area))
 
         candidates = []
@@ -298,6 +300,19 @@ class _OpenSetSegmentationMixin:
             if np.linalg.norm(inside - outside) < 12:
                 continue
             core = cv2.erode(mask, kernel)
+            if at_edge and cv2.countNonZero(rim & occupied) > 0.12 * cv2.countNonZero(rim):
+                cand_s = float(np.median(saturation[mask > 0]))
+                cand_v_vals = brightness_v[mask > 0]
+                cand_v = float(np.median(cand_v_vals))
+                cand_v75 = float(np.percentile(cand_v_vals, 75))
+                if cand_s < 35.0 and cand_v >= 125.0 and cand_v75 >= 155.0:
+                    # 1) Mảng nền mica chữ L/C ôm vòng quanh khối hàng đã khớp
+                    if (area < 0.55 * bw * bh
+                            and cv2.countNonZero(occupied[y:bottom, x:right]) >= 0.35 * bw * bh):
+                        continue
+                    # 2) Mảnh nền mica sáng + bóng đổ chéo/phản chiếu đèn bám mép/góc khung ngay cạnh hàng chuẩn
+                    if area < 0.14 * w * h and (not core.any() or cv2.mean(edges, mask=core)[0] < 0.085 * 255):
+                        continue
             if (area < 0.04 * w * h and cv2.countNonZero(rim & occupied) > 0.20 * cv2.countNonZero(rim)
                     and np.linalg.norm(inside[1:] - outside[1:]) < 6.0
                     and abs(inside[0] - outside[0]) < 45.0

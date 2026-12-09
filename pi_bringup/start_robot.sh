@@ -20,6 +20,7 @@ AUTO_RELOC="${AUTO_RELOC:-0}"
 IMU_YAW_SIGN="${IMU_YAW_SIGN:-1}"
 FLIGHT_LOG="${FLIGHT_LOG:-1}"
 ENABLE_CAMERA="${ENABLE_CAMERA:-1}"
+LIDAR_WATCHDOG="${LIDAR_WATCHDOG:-1}"  # 1 = restart LD14 driver after USB re-enumeration
 CAMERA_PORT="${CAMERA_PORT:-8081}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,7 +35,7 @@ source "$ROOT_DIR/ros2_ws/install/setup.bash"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
 # Clean up any leftover orphan ROS2/driver processes holding UART/USB ports
-pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+pkill -f "lidar_watchdog\.sh|real_lidar\.launch|ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
 sleep 1
 rm -f /dev/shm/fastrtps_* 2>/dev/null || true
 
@@ -67,7 +68,7 @@ cleanup() {
     pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
   done
-  pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+  pkill -f "lidar_watchdog\.sh|real_lidar\.launch|ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
   wait 2>/dev/null || true
   if [[ "$FLIGHT_LOG" == "1" && -f "$FLIGHT_FILE" ]]; then
     echo "[start_robot] Saved flight telemetry: $FLIGHT_FILE"
@@ -99,9 +100,14 @@ fi
 echo "[2/5] Starting scan_fix (min_range_m=$SCAN_MIN_RANGE) & LDLiDAR LD14..."
 python3 "$SCRIPT_DIR/scan_fix.py" --ros-args -p min_range_m:="$SCAN_MIN_RANGE" &
 PIDS+=($!)
-ros2 launch amr_hardware real_lidar.launch.py \
-  publish_mount_tf:=true x:="$LIDAR_X" y:="$LIDAR_Y" z:="$LIDAR_Z" \
-  roll:=0.0 pitch:=0.0 yaw:="$LIDAR_YAW" &
+LIDAR_MOUNT_ARGS=(publish_mount_tf:=true x:="$LIDAR_X" y:="$LIDAR_Y" z:="$LIDAR_Z"
+  roll:=0.0 pitch:=0.0 yaw:="$LIDAR_YAW")
+if [[ "$LIDAR_WATCHDOG" == "1" ]]; then
+  # Restarts the driver on the stable by-id port after a USB re-enumeration.
+  bash "$SCRIPT_DIR/lidar_watchdog.sh" "${LIDAR_MOUNT_ARGS[@]}" &
+else
+  ros2 launch amr_hardware real_lidar.launch.py "${LIDAR_MOUNT_ARGS[@]}" &
+fi
 PIDS+=($!)
 wait_for_topic /odom 15
 wait_for_topic /scan_fixed 15

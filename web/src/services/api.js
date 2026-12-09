@@ -300,6 +300,25 @@ export function cancelNavigation() {
   });
 }
 
+export function submitNavBenchmarkReport(data) {
+  return request("/ros/navigation/benchmark-report", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+}
+
+export function getNavBenchmarkReports(limit = 10) {
+  return request(`/ros/navigation/benchmark-reports?limit=${limit}`);
+}
+
+export function getNavBenchmarkChartUrl(runId) {
+  return `${API_BASE_URL}/ros/navigation/benchmark-reports/${encodeURIComponent(runId)}/chart.png`;
+}
+
+export function getNavBenchmarkCsvUrl(runId) {
+  return `${API_BASE_URL}/ros/navigation/benchmark-reports/${encodeURIComponent(runId)}/arrivals.csv`;
+}
+
 // Saved maps are server files, independent of the live ROS snapshot.
 export const getSavedMaps = () => request("/maps");
 export const getSelectedMap = () => request("/maps/selected");

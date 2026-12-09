@@ -23,6 +23,8 @@ class RosState:
         }
         self._map = None
         self._pose = None
+        self._scan_points = None
+        self._last_scan_points_monotonic = None
         self._amr_telemetry = {}
         self._pending_hardware_command = None
 
@@ -150,6 +152,21 @@ class RosState:
     def get_pose(self):
         with self._lock:
             return deepcopy(self._pose)
+
+    def set_scan_points(self, data):
+        with self._lock:
+            self._scan_points = dict(data)
+            self._last_scan_points_monotonic = monotonic()
+            return deepcopy(self._scan_points)
+
+    def get_scan_points(self, now=None, max_age_sec=3.0):
+        with self._lock:
+            if self._scan_points is None or self._last_scan_points_monotonic is None:
+                return None
+            current_time = monotonic() if now is None else now
+            if current_time - self._last_scan_points_monotonic > max_age_sec:
+                return None
+            return deepcopy(self._scan_points)
 
 
 ros_state = RosState()

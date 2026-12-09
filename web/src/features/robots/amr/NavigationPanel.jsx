@@ -4,10 +4,14 @@ import {
   cancelNavigation,
   getLocations,
   getMapSession,
+  getNavBenchmarkChartUrl,
+  getNavBenchmarkCsvUrl,
+  getNavBenchmarkReports,
   getNavigationStatus,
   getRosMap,
   getRosPose,
   sendNavigationGoal,
+  submitNavBenchmarkReport,
 } from "../../../services/api";
 import {
   subscribeRealtime,
@@ -136,6 +140,45 @@ const WAREHOUSE_ROUTES = [
   },
 ];
 
+const SUITE_ALL_STAGES = [
+  { id: "LOOP_4", shortName: "Thuận 4 kệ", reps: 3 },
+  { id: "LOOP_4_REV", shortName: "Ngược 4 kệ", reps: 3 },
+  { id: "LOOP_CROSS", shortName: "Chữ thập (+)", reps: 3 },
+  { id: "LOOP_ZIGZAG_2_3", shortName: "Đảo chéo 2↔3", reps: 3 },
+  { id: "LOOP_SHUTTLE_1", shortName: "Trục dọc 1↔HOME", reps: 3 },
+  { id: "LOOP_TRIANGLE", shortName: "Tam giác 3 kệ", reps: 3 },
+];
+
+function buildCombinedSuiteWaypoints(routes, stages) {
+  const byId = new Map(routes.map((r) => [r.id, r]));
+  const waypoints = [];
+  for (const stage of stages) {
+    const src = byId.get(stage.id);
+    if (!src) continue;
+    for (let rep = 1; rep <= stage.reps; rep += 1) {
+      for (const pt of src.waypoints) {
+        waypoints.push({
+          ...pt,
+          stage: `${stage.shortName} (${rep}/${stage.reps})`,
+        });
+      }
+    }
+  }
+  return waypoints;
+}
+
+const SUITE_ALL_WAYPOINTS = buildCombinedSuiteWaypoints(WAREHOUSE_ROUTES, SUITE_ALL_STAGES);
+
+WAREHOUSE_ROUTES.push({
+  id: "SUITE_ALL_X3",
+  label: `TỔNG HỢP 6 VÒNG × 3 LẦN (${SUITE_ALL_WAYPOINTS.length} chặng)`,
+  badge: "Full benchmark",
+  isLoop: false,
+  isSuite: true,
+  stages: SUITE_ALL_STAGES,
+  waypoints: SUITE_ALL_WAYPOINTS,
+});
+
 const REPEAT_OPTIONS = [1, 3, 5, 10];
 
 
@@ -171,6 +214,14 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   const latestPoseRef = useRef(null);
   const loggedCommandIdsRef = useRef(new Set());
   const [arrivalLogs, setArrivalLogs] = useState([]);
+  const arrivalLogsRef = useRef([]);
+  // Arrival rows still being measured (pose fetch); the auto-report waits for them.
+  const pendingArrivalsRef = useRef(new Set());
+  const runSessionRef = useRef(null);
+  const [benchmarkReport, setBenchmarkReport] = useState(null);
+  const [savedReports, setSavedReports] = useState([]);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportError, setReportError] = useState(null);
   const [copiedCsv, setCopiedCsv] = useState(false);
   const [map, setMap] = useState(null);
   const [status, setStatus] = useState(null);
@@ -346,6 +397,65 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   }, [onReferencePathChange, isMultiRoute, routeValid, routeWaypoints, mode, coordinatesValid, goal.x, goal.y]);
 
   useEffect(() => {
+    arrivalLogsRef.current = arrivalLogs;
+  }, [arrivalLogs]);
+
+  useEffect(() => {
+    let activeFlag = true;
+    getNavBenchmarkReports(8)
+      .then((res) => {
+        if (!activeFlag) return;
+        const list = Array.isArray(res?.reports) ? res.reports : [];
+        setSavedReports(list);
+        if (list.length > 0) {
+          setBenchmarkReport((prev) => prev ?? list[0]);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      activeFlag = false;
+    };
+  }, []);
+
+  const liveMetrics = useMemo(() => computeLiveArrivalMetrics(arrivalLogs), [arrivalLogs]);
+
+  async function generateBenchmarkReport(rowsSource, meta = {}) {
+    const source = Array.isArray(rowsSource) ? rowsSource : [];
+    if (source.length === 0) return;
+    setReportBusy(true);
+    setReportError(null);
+    try {
+      const payload = {
+        route_id: meta.routeId || (mode === "WAREHOUSE" ? selectedWarehouseRoute.id : mode),
+        route_label: meta.routeLabel || (mode === "WAREHOUSE" ? selectedWarehouseRoute.label : mode),
+        outcome: meta.outcome || "MANUAL_EXPORT",
+        tolerance_cm: 6.0,
+        rows: source.map((r) => ({
+          station: r.station,
+          stage: r.stage || null,
+          state: r.state || "SUCCEEDED",
+          target_x: Number.isFinite(r.tx) ? r.tx : null,
+          target_y: Number.isFinite(r.ty) ? r.ty : null,
+          actual_x: Number.isFinite(r.ax) ? r.ax : null,
+          actual_y: Number.isFinite(r.ay) ? r.ay : null,
+          dx_cm: r.dxCm != null && Number.isFinite(r.dxCm) ? Number(r.dxCm.toFixed(2)) : null,
+          dy_cm: r.dyCm != null && Number.isFinite(r.dyCm) ? Number(r.dyCm.toFixed(2)) : null,
+          err_cm: r.errCm != null && Number.isFinite(r.errCm) ? Number(r.errCm.toFixed(2)) : null,
+          time_s: r.navSec != null && Number.isFinite(r.navSec) ? Number(r.navSec.toFixed(2)) : null,
+          recoveries: Number(r.recoveries) || 0,
+        })),
+      };
+      const report = await submitNavBenchmarkReport(payload);
+      setBenchmarkReport(report);
+      setSavedReports((prev) => [report, ...prev.filter((item) => item.run_id !== report.run_id)].slice(0, 10));
+    } catch (err) {
+      setReportError(err?.message || "Không thể xuất báo cáo biểu đồ");
+    } finally {
+      setReportBusy(false);
+    }
+  }
+
+  useEffect(() => {
     if (!status || status.command_id == null) return;
     if (status.state !== "SUCCEEDED" && status.state !== "FAILED") return;
     if (loggedCommandIdsRef.current.has(status.command_id)) return;
@@ -353,7 +463,13 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
 
     const snapStatus = status;
     const snapWaypoints = routeWaypoints;
+    const snapIdx = squareRun.active ? squareRun.index : -1;
+    const snapSessionId = runSessionRef.current?.id ?? null;
+    let settle;
+    const pending = new Promise((resolve) => { settle = resolve; });
+    pendingArrivalsRef.current.add(pending);
     window.setTimeout(async () => {
+     try {
       const freshPose = await getRosPose().catch(() => null);
       const g = snapStatus.goal;
       const p = (freshPose && Number.isFinite(Number(freshPose.x)))
@@ -370,18 +486,21 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       const dyCm = hasBoth ? (ay - ty) * 100 : null;
       const errCm = hasBoth ? Math.hypot(dxCm, dyCm) : null;
 
-      const matchedPt = snapWaypoints.find(
-        (pt) => Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(pt.x - tx, pt.y - ty) < 0.02,
-      );
+      const idxPt = snapIdx >= 0 && snapIdx < snapWaypoints.length ? snapWaypoints[snapIdx] : null;
+      const matchedPt = (idxPt && Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(idxPt.x - tx, idxPt.y - ty) < 0.02)
+        ? idxPt
+        : snapWaypoints.find(
+          (pt) => Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(pt.x - tx, pt.y - ty) < 0.02,
+        );
       const stationLabel = matchedPt?.label
         || (Number.isFinite(tx) && Number.isFinite(ty) ? `(${tx.toFixed(2)}, ${ty.toFixed(2)})` : `CMD #${snapStatus.command_id}`);
 
-      setArrivalLogs((prev) => [
-        ...prev.slice(-99),
-        {
+      const row = {
           id: snapStatus.command_id,
+          runSessionId: snapSessionId,
           time: new Date().toLocaleTimeString(),
           station: stationLabel,
+          stage: matchedPt?.stage ?? null,
           state: snapStatus.state,
           tx,
           ty,
@@ -392,10 +511,43 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           errCm,
           navSec: Number.isFinite(Number(snapStatus.navigation_time)) ? Number(snapStatus.navigation_time) : null,
           recoveries: snapStatus.number_of_recoveries ?? 0,
-        },
-      ]);
+      };
+      // Update the ref now (not after the next render) so the auto-report sees this row.
+      arrivalLogsRef.current = [...arrivalLogsRef.current.slice(-299), row];
+      setArrivalLogs((prev) => [...prev.slice(-299), row]);
+     } finally {
+      pendingArrivalsRef.current.delete(pending);
+      settle();
+     }
     }, 250);
-  }, [status, routeWaypoints]);
+  }, [status, routeWaypoints, squareRun.active, squareRun.index]);
+
+  useEffect(() => {
+    if (squareRun.active || !squareRun.outcome) return;
+    const session = runSessionRef.current;
+    if (!session || session.submitted) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      // The last leg (often the FAILED one) is appended 250 ms + a pose round-trip after
+      // its status: wait for every pending arrival instead of racing a fixed delay.
+      await Promise.allSettled([...pendingArrivalsRef.current]);
+      if (cancelled || session.submitted) return;
+      session.submitted = true;
+      const sessionRows = arrivalLogsRef.current.filter((row) => row.runSessionId === session.id);
+      const rowsToSend = sessionRows.length > 0 ? sessionRows : arrivalLogsRef.current;
+      if (rowsToSend.length > 0) {
+        generateBenchmarkReport(rowsToSend, {
+          routeId: session.routeId,
+          routeLabel: session.routeLabel,
+          outcome: squareRun.outcome,
+        });
+      }
+    }, 550);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [squareRun.active, squareRun.outcome]);
 
   useEffect(() => {
     if (!squareRun.active) return;
@@ -514,6 +666,17 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         const totalLaps = (mode === "WAREHOUSE" && selectedWarehouseRoute.isLoop)
           ? Math.max(1, Number(repeatCount) || 1)
           : 1;
+        const routeId = mode === "WAREHOUSE" ? selectedWarehouseRoute.id : mode;
+        const routeLabel = mode === "WAREHOUSE"
+          ? (selectedWarehouseRoute.isLoop ? `${selectedWarehouseRoute.label} (${totalLaps} vòng)` : selectedWarehouseRoute.label)
+          : mode;
+        runSessionRef.current = {
+          id: Date.now(),
+          routeId,
+          routeLabel,
+          submitted: false,
+        };
+        setReportError(null);
         const first = routeWaypoints[0];
         const nextStatus = await sendNavigationGoal({
           x: first.x,
@@ -803,42 +966,115 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 )}
               </div>
             )}
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: "8px",
-                alignItems: "center",
-                fontSize: "12px",
-              }}
-            >
-              {routeWaypoints.map((pt, idx) => {
-                const done = squareRun.index > idx;
-                const current = squareRun.active && squareRun.index === idx;
-                return (
+            {mode === "WAREHOUSE" && selectedWarehouseRoute.isSuite ? (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                  width: "100%",
+                  fontSize: "12px",
+                }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+                  {(selectedWarehouseRoute.stages || []).map((st, sIdx) => {
+                    const currentPt = squareRun.active ? routeWaypoints[squareRun.index] : null;
+                    const isCurrentStage = Boolean(currentPt?.stage?.startsWith(st.shortName));
+                    const stageEndIdx = routeWaypoints.reduce(
+                      (acc, pt, idx) => (pt.stage?.startsWith(st.shortName) ? idx : acc),
+                      -1,
+                    );
+                    const stageDone = stageEndIdx >= 0 && squareRun.index > stageEndIdx;
+                    return (
+                      <span
+                        key={st.id}
+                        style={{
+                          padding: "4px 8px",
+                          borderRadius: "6px",
+                          border: isCurrentStage
+                            ? "1.5px solid #ea580c"
+                            : stageDone
+                              ? "1px solid #16a34a"
+                              : "1px solid #d1d5db",
+                          background: isCurrentStage
+                            ? "rgba(234, 88, 12, 0.14)"
+                            : stageDone
+                              ? "rgba(22, 163, 74, 0.10)"
+                              : "transparent",
+                          fontWeight: isCurrentStage ? 700 : 500,
+                        }}
+                      >
+                        {sIdx + 1}. {st.shortName} ×{st.reps}
+                      </span>
+                    );
+                  })}
+                </div>
+                {(squareRun.active || squareRun.outcome) && (
                   <span
-                    key={`${idx}-${pt.label}`}
+                    className="mono"
                     style={{
-                      padding: "4px 8px",
+                      padding: "4px 10px",
                       borderRadius: "6px",
-                      border: current
-                        ? "1px solid #ea580c"
-                        : done
-                          ? "1px solid #16a34a"
-                          : "1px solid #d1d5db",
-                      background: current
-                        ? "rgba(234, 88, 12, 0.12)"
-                        : done
-                          ? "rgba(22, 163, 74, 0.10)"
-                          : "transparent",
-                      fontWeight: current ? 700 : 500,
+                      fontWeight: 700,
+                      alignSelf: "flex-start",
+                      background: squareRun.outcome === "COMPLETED"
+                        ? "rgba(22, 163, 74, 0.12)"
+                        : squareRun.active
+                          ? "rgba(234, 88, 12, 0.12)"
+                          : "rgba(220, 38, 38, 0.12)",
+                      color: squareRun.outcome === "COMPLETED"
+                        ? "#166534"
+                        : squareRun.active
+                          ? "#9a3412"
+                          : "#991b1b",
                     }}
                   >
-                    {idx + 1}. {pt.label} ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
+                    {squareRun.active
+                      ? `Đang chạy: Chặng ${squareRun.index + 1}/${routeWaypoints.length} · ${routeWaypoints[squareRun.index]?.stage ?? ""} → ${routeWaypoints[squareRun.index]?.label ?? ""}`
+                      : squareRun.outcome === "COMPLETED"
+                        ? `Hoàn tất trọn bộ ${routeWaypoints.length}/${routeWaypoints.length} chặng (6 vòng × 3 lần) · ${squareRun.recoveries ?? 0} recovery`
+                        : `Dừng ở Chặng ${Math.max(1, squareRun.index + 1)}/${routeWaypoints.length} (${squareRun.outcome}) · ${squareRun.recoveries ?? 0} recovery`}
                   </span>
-                );
-              })}
-            </div>
+                )}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "8px",
+                  alignItems: "center",
+                  fontSize: "12px",
+                }}
+              >
+                {routeWaypoints.map((pt, idx) => {
+                  const done = squareRun.index > idx;
+                  const current = squareRun.active && squareRun.index === idx;
+                  return (
+                    <span
+                      key={`${idx}-${pt.label}`}
+                      style={{
+                        padding: "4px 8px",
+                        borderRadius: "6px",
+                        border: current
+                          ? "1px solid #ea580c"
+                          : done
+                            ? "1px solid #16a34a"
+                            : "1px solid #d1d5db",
+                        background: current
+                          ? "rgba(234, 88, 12, 0.12)"
+                          : done
+                            ? "rgba(22, 163, 74, 0.10)"
+                            : "transparent",
+                        fontWeight: current ? 700 : 500,
+                      }}
+                    >
+                      {idx + 1}. {pt.label} ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </>
         ) : (
           ["x", "y", "yaw"].map((field) => (
@@ -882,6 +1118,202 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
 
       {validationMessage && (
         <div className="navigation-validation">{validationMessage}</div>
+      )}
+
+      {arrivalLogs.length > 0 && liveMetrics && (
+        <div
+          style={{
+            marginTop: "12px",
+            border: "1px solid #dbeafe",
+            borderRadius: "8px",
+            padding: "10px 12px",
+            background: "#f8fafc",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: "8px",
+              gap: "8px",
+              flexWrap: "wrap",
+            }}
+          >
+            <strong style={{ fontSize: "12px", letterSpacing: "0.03em", color: "#0f172a" }}>
+              PHÂN TÍCH THÔNG SỐ THỰC NGHIỆM ({liveMetrics.total} CHẶNG)
+            </strong>
+            <button
+              type="button"
+              className="secondary-button"
+              style={{ padding: "4px 10px", fontSize: "11px", fontWeight: 700 }}
+              disabled={reportBusy || arrivalLogs.length === 0}
+              onClick={() => generateBenchmarkReport(arrivalLogs, {
+                routeId: mode === "WAREHOUSE" ? selectedWarehouseRoute.id : mode,
+                routeLabel: mode === "WAREHOUSE" ? selectedWarehouseRoute.label : mode,
+                outcome: squareRun.active ? "IN_PROGRESS" : (squareRun.outcome || "MANUAL_EXPORT"),
+              })}
+            >
+              {reportBusy ? "Đang vẽ biểu đồ..." : "Xuất log & Vẽ biểu đồ ngay"}
+            </button>
+          </div>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+              gap: "8px",
+              marginBottom: "10px",
+              fontSize: "12px",
+            }}
+          >
+            {[
+              { label: "Tỷ lệ đạt", value: `${liveMetrics.succeeded}/${liveMetrics.total} (${liveMetrics.successRatePct.toFixed(1)}%)`, color: liveMetrics.failed === 0 ? "#15803d" : "#b91c1c" },
+              { label: "Sai số TB", value: liveMetrics.meanErrCm != null ? `${liveMetrics.meanErrCm.toFixed(2)} cm` : "-", color: "#1d4ed8" },
+              { label: "RMSE", value: liveMetrics.rmseCm != null ? `${liveMetrics.rmseCm.toFixed(2)} cm` : "-", color: "#1d4ed8" },
+              { label: "P95 / Max", value: liveMetrics.maxErrCm != null ? `${liveMetrics.p95ErrCm?.toFixed(1) ?? "-"} / ${liveMetrics.maxErrCm.toFixed(1)} cm` : "-", color: liveMetrics.maxErrCm != null && liveMetrics.maxErrCm <= 6 ? "#15803d" : "#b45309" },
+              { label: "Đạt ≤ 6 cm", value: `${liveMetrics.within6Count}/${liveMetrics.errCount} (${liveMetrics.within6Pct.toFixed(0)}%)`, color: "#0f766e" },
+              { label: "TG TB / Tổng", value: liveMetrics.meanTimeS != null ? `${liveMetrics.meanTimeS.toFixed(1)}s / ${(liveMetrics.totalTimeS / 60).toFixed(1)}p` : "-", color: "#334155" },
+              { label: "Recovery", value: `${liveMetrics.totalRecoveries} lần (${liveMetrics.zeroRecPct.toFixed(0)}% sạch)`, color: liveMetrics.totalRecoveries === 0 ? "#15803d" : "#c2410c" },
+            ].map((card) => (
+              <div
+                key={card.label}
+                style={{
+                  background: "#ffffff",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "6px",
+                  padding: "6px 8px",
+                }}
+              >
+                <div style={{ fontSize: "10px", color: "#64748b", textTransform: "uppercase", fontWeight: 700 }}>{card.label}</div>
+                <div className="mono" style={{ fontSize: "13px", fontWeight: 700, color: card.color, marginTop: "2px" }}>{card.value}</div>
+              </div>
+            ))}
+          </div>
+          {liveMetrics.byStation.length > 0 && (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", fontFamily: "monospace" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", borderBottom: "1px solid #cbd5e1", color: "#475569" }}>
+                    <th style={{ padding: "3px 6px" }}>Trạm</th>
+                    <th style={{ padding: "3px 6px" }}>Số lượt</th>
+                    <th style={{ padding: "3px 6px" }}>TB (cm)</th>
+                    <th style={{ padding: "3px 6px" }}>RMSE (cm)</th>
+                    <th style={{ padding: "3px 6px" }}>Max (cm)</th>
+                    <th style={{ padding: "3px 6px" }}>TG TB</th>
+                    <th style={{ padding: "3px 6px" }}>Recovery</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {liveMetrics.byStation.map((st) => (
+                    <tr key={st.station} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ padding: "3px 6px", fontWeight: 700 }}>{st.station}</td>
+                      <td style={{ padding: "3px 6px" }}>{st.succeeded}/{st.total}</td>
+                      <td style={{ padding: "3px 6px" }}>{st.meanErrCm != null ? st.meanErrCm.toFixed(2) : "-"}</td>
+                      <td style={{ padding: "3px 6px" }}>{st.rmseCm != null ? st.rmseCm.toFixed(2) : "-"}</td>
+                      <td style={{ padding: "3px 6px", fontWeight: 700, color: st.maxErrCm != null && st.maxErrCm > 6 ? "#b45309" : "#15803d" }}>
+                        {st.maxErrCm != null ? st.maxErrCm.toFixed(1) : "-"}
+                      </td>
+                      <td style={{ padding: "3px 6px" }}>{st.meanTimeS != null ? `${st.meanTimeS.toFixed(1)}s` : "-"}</td>
+                      <td style={{ padding: "3px 6px" }}>{st.recoveries}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(benchmarkReport || reportBusy || reportError || savedReports.length > 0) && (
+        <div
+          style={{
+            marginTop: "12px",
+            border: "1px solid #fed7aa",
+            borderRadius: "8px",
+            padding: "10px 12px",
+            background: "#fff7ed",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "8px",
+              flexWrap: "wrap",
+              marginBottom: "8px",
+            }}
+          >
+            <strong style={{ fontSize: "12px", letterSpacing: "0.03em", color: "#9a3412" }}>
+              BIỂU ĐỒ BÁO CÁO TỰ ĐỘNG (TỰ GỬI LOG KHI CHẠY XONG)
+            </strong>
+            <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+              {savedReports.length > 1 && (
+                <select
+                  aria-label="Chọn báo cáo đã lưu"
+                  value={benchmarkReport?.run_id || ""}
+                  onChange={(e) => {
+                    const picked = savedReports.find((r) => r.run_id === e.target.value);
+                    if (picked) setBenchmarkReport(picked);
+                  }}
+                  style={{ fontSize: "11px", padding: "3px 6px", borderRadius: "6px", border: "1px solid #fdba74", background: "#fff" }}
+                >
+                  {savedReports.map((r) => (
+                    <option key={r.run_id} value={r.run_id}>
+                      {r.run_id} ({r.overall?.succeeded ?? 0}/{r.overall?.total_legs ?? 0})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {benchmarkReport?.run_id && (
+                <>
+                  <a
+                    href={getNavBenchmarkChartUrl(benchmarkReport.run_id)}
+                    download={`${benchmarkReport.run_id}.png`}
+                    className="secondary-button"
+                    style={{ padding: "3px 8px", fontSize: "11px", textDecoration: "none" }}
+                  >
+                    Tải PNG
+                  </a>
+                  <a
+                    href={getNavBenchmarkCsvUrl(benchmarkReport.run_id)}
+                    download={`${benchmarkReport.run_id}_arrivals.csv`}
+                    className="secondary-button"
+                    style={{ padding: "3px 8px", fontSize: "11px", textDecoration: "none" }}
+                  >
+                    Tải CSV
+                  </a>
+                </>
+              )}
+            </div>
+          </div>
+          {reportBusy && (
+            <div style={{ fontSize: "12px", color: "#9a3412", marginBottom: "6px" }}>
+              Đang tự động gửi log về backend và xuất biểu đồ Matplotlib...
+            </div>
+          )}
+          {reportError && (
+            <div className="map-error" style={{ marginBottom: "6px" }}>{reportError}</div>
+          )}
+          {benchmarkReport && (
+            <>
+              <div className="mono" style={{ fontSize: "11px", color: "#7c2d12", marginBottom: "8px", wordBreak: "break-all" }}>
+                <strong>{benchmarkReport.route_label}</strong> · {benchmarkReport.created_at} · Lưu tại: {benchmarkReport.output_dir}
+              </div>
+              <img
+                src={`${getNavBenchmarkChartUrl(benchmarkReport.run_id)}?t=${encodeURIComponent(benchmarkReport.created_at || "")}`}
+                alt={`Biểu đồ benchmark ${benchmarkReport.run_id}`}
+                style={{
+                  width: "100%",
+                  borderRadius: "6px",
+                  border: "1px solid #e5e7eb",
+                  background: "#ffffff",
+                  display: "block",
+                }}
+              />
+            </>
+          )}
+        </div>
       )}
 
       {arrivalLogs.length > 0 && (
@@ -1007,4 +1439,82 @@ function formatNumber(value) {
 
 function parseCoordinate(value) {
   return String(value).trim() === "" ? Number.NaN : Number(value);
+}
+
+
+function percentileSorted(sorted, pct) {
+  if (!sorted.length) return null;
+  if (sorted.length === 1) return sorted[0];
+  const k = (sorted.length - 1) * (pct / 100);
+  const f = Math.floor(k);
+  const c = Math.ceil(k);
+  if (f === c) return sorted[f];
+  return sorted[f] * (c - k) + sorted[c] * (k - f);
+}
+
+
+function computeLiveArrivalMetrics(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const total = rows.length;
+  const succeeded = rows.filter((r) => r.state === "SUCCEEDED").length;
+  const failed = total - succeeded;
+  const errs = rows.map((r) => r.errCm).filter((v) => v != null && Number.isFinite(v));
+  const times = rows.map((r) => r.navSec).filter((v) => v != null && Number.isFinite(v));
+  const sortedErrs = [...errs].sort((a, b) => a - b);
+  const meanErrCm = errs.length ? errs.reduce((s, v) => s + v, 0) / errs.length : null;
+  const rmseCm = errs.length ? Math.sqrt(errs.reduce((s, v) => s + v * v, 0) / errs.length) : null;
+  const maxErrCm = errs.length ? Math.max(...errs) : null;
+  const p95ErrCm = percentileSorted(sortedErrs, 95);
+  const within6Count = errs.filter((v) => v <= 6.0).length;
+  const totalTimeS = times.reduce((s, v) => s + v, 0);
+  const meanTimeS = times.length ? totalTimeS / times.length : null;
+  const totalRecoveries = rows.reduce((s, r) => s + (Number(r.recoveries) || 0), 0);
+  const zeroRecLegs = rows.filter((r) => (Number(r.recoveries) || 0) === 0).length;
+
+  const order = ["HOME", "CENTER", "CENTER (+)", "DE_DO_1", "DE_DO_2", "DE_DO_3"];
+  const buckets = new Map();
+  for (const r of rows) {
+    const key = r.station || "UNKNOWN";
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(r);
+  }
+  const byStation = [...buckets.entries()]
+    .sort(([a], [b]) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    })
+    .map(([station, items]) => {
+      const sErrs = items.map((r) => r.errCm).filter((v) => v != null && Number.isFinite(v));
+      const sTimes = items.map((r) => r.navSec).filter((v) => v != null && Number.isFinite(v));
+      return {
+        station,
+        total: items.length,
+        succeeded: items.filter((r) => r.state === "SUCCEEDED").length,
+        meanErrCm: sErrs.length ? sErrs.reduce((s, v) => s + v, 0) / sErrs.length : null,
+        rmseCm: sErrs.length ? Math.sqrt(sErrs.reduce((s, v) => s + v * v, 0) / sErrs.length) : null,
+        maxErrCm: sErrs.length ? Math.max(...sErrs) : null,
+        meanTimeS: sTimes.length ? sTimes.reduce((s, v) => s + v, 0) / sTimes.length : null,
+        recoveries: items.reduce((s, r) => s + (Number(r.recoveries) || 0), 0),
+      };
+    });
+
+  return {
+    total,
+    succeeded,
+    failed,
+    successRatePct: (succeeded / total) * 100,
+    errCount: errs.length,
+    meanErrCm,
+    rmseCm,
+    p95ErrCm,
+    maxErrCm,
+    within6Count,
+    within6Pct: errs.length ? (within6Count / errs.length) * 100 : 0,
+    totalTimeS,
+    meanTimeS,
+    totalRecoveries,
+    zeroRecPct: (zeroRecLegs / total) * 100,
+    byStation,
+  };
 }

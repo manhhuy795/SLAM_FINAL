@@ -14,3 +14,36 @@ web_bridge:
     scan_stale_sec: 0.5
     scan_offline_sec: 3.0
     map_stale_sec: 10.0
+    # Reverse-in HOME approach (HARDWARE only): pre-pose 0.40 m along home_exit_yaw,
+    # Spin to that heading (+-0.35 rad / 6 cm accepted), then reverse into HOME (0, 0):
+    # closed_loop = web_bridge steers on the HOME line via /cmd_vel_nav (smoother +
+    # collision_monitor still apply); backup = nav2 BackUp (open loop, field-tested worse).
+    # Off 2026-12-09: +10-15 s per HOME leg, steering overshoot (inner wheel ~0.14 m/s stalls),
+    # 9-12 cm residual retries. The nose-to-wall departure below fixes the stuck HOME exits.
+    home_reverse_approach: false
+    home_reverse_mode: closed_loop
+    home_reverse_speed: 0.18        # wheels 0.18 -/+ 0.35*0.125 = [0.136, 0.224] m/s, same sign
+    home_reverse_max_w: 0.35
+    home_reverse_align_tolerance: 0.35
+    home_reverse_stall_sec: 1.5
+    cmd_vel_nav_topic: /cmd_vel_nav
+    # Nose-to-wall departure (HARDWARE only, every goal): if the /scan_fixed front sector
+    # (+-30 deg) is < 0.32 m and the rear is free, back straight out (<= 0.15 m, both wheels
+    # 0.18 m/s) via /cmd_vel_nav before Nav2 starts. Field: front 0.222 m at HOME and 0.244 m
+    # at DE_DO_2 left RPP + BackUp stuck (25 and 12 recoveries, goal failed).
+    depart_reverse: true
+    depart_scan_topic: /scan_fixed
+    depart_trigger_front: 0.32  # 152 legs: >=0.33 m -> 0 stuck, 0.28-0.30 m -> 9/15 stuck
+    depart_target_front: 0.36
+    depart_max_distance: 0.15
+    depart_speed: 0.18
+    home_x: 0.0
+    home_y: 0.0
+    home_exit_yaw: 0.0
+    home_pre_distance: 0.40
+    home_align_tolerance: 0.15
+    home_settle_still_sec: 0.6
+    home_settle_timeout_sec: 3.0
+    home_backup_speed: 0.18
+    spin_action_name: /spin
+    backup_action_name: /backup

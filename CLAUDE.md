@@ -1,6 +1,6 @@
 # SLAM_KLTN_FINAL — Claude Code Guide
 
-Self-contained AMR-01 (Raspberry Pi 5 `huy@192.168.1.191` + ROS2 Jazzy + LDLiDAR LD14 + ESP32-S3) + WMS FastAPI (`http://192.168.1.111:8000`) + React Vite (`:5173`) + 4-layer Multi-Robot Fleet Coordinator (`AMR-01 <-> AGV_Ver2`).
+Self-contained AMR-01 (Raspberry Pi 5 `huy@192.168.1.192` + ROS2 Jazzy + LDLiDAR LD14 + ESP32-S3) + WMS FastAPI (`http://192.168.1.111:8000`) + React Vite (`:5173`) + 4-layer Multi-Robot Fleet Coordinator (`AMR-01 <-> AGV_Ver2`).
 
 ## Repo Map (Go directly to target — do NOT scan whole repo)
 - `pi_bringup/`: Real robot bringup & configs (`start_robot.sh`, `scan_fix.py`, `flight_recorder.py`, `nav2_real.yaml`, `slam_real.yaml`, `slam_localization.yaml`, `save_arena_map.sh`, optional `slip_aware_odom.py` + `ekf.yaml` via `USE_EKF=1`, `relocalization_monitor.py` via `AUTO_RELOC=1`, tests in `pi_bringup/test/`).
