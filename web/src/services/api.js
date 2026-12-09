@@ -261,6 +261,10 @@ export function getRosPose() {
   return request("/ros/pose");
 }
 
+export function getRosScanPoints() {
+  return request("/ros/scan-points");
+}
+
 export function getAmrHardwareTelemetry(robotId, source) {
   return request(`/ros/hardware-telemetry/${robotId}?source=${source}`);
 }
@@ -334,6 +338,16 @@ export const predictCargoBatch = (formData) => request("/cv/predict-batch", {
 export const dispatchFromCv = (data) => request("/cv/dispatch", {
   method: "POST",
   body: JSON.stringify(data),
+});
+export const getCvRackMapping = () => request("/cv/rack-mapping");
+export const getAmrCameraConfig = () => request("/cv/amr-camera/config");
+export const captureAndPredictAmrCamera = (data) => request("/cv/amr-camera/capture-predict", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+export const verifyTaskUnload = (taskId, formData) => request(`/cv/tasks/${taskId}/verify-unload`, {
+  method: "POST",
+  body: formData,
 });
 
 // ======================

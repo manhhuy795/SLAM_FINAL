@@ -224,12 +224,24 @@ export default function AiRecognition() {
           {preview && (
             <div className="ai-preview-wrap">
               <img className="ai-preview" src={preview} alt="Ảnh được chọn để nhận diện" />
-              {detectedObjects.length > 0 && result?.image_width > 0 && result?.image_height > 0 && (
+              {result?.image_width > 0 && result?.image_height > 0 && (
                 <svg
                   className="ai-bbox-overlay"
                   viewBox={`0 0 ${result.image_width} ${result.image_height}`}
                   preserveAspectRatio="xMidYMid meet"
                 >
+                  {result.placement_zone_px?.width > 0 && result.placement_zone_px?.height > 0 && (
+                    <rect
+                      x={result.placement_zone_px.x1}
+                      y={result.placement_zone_px.y1}
+                      width={result.placement_zone_px.width}
+                      height={result.placement_zone_px.height}
+                      fill="none"
+                      stroke="#ef4444"
+                      strokeWidth={Math.max(2, Math.round(result.image_width * 0.003))}
+                      strokeDasharray={`${Math.max(8, Math.round(result.image_width * 0.012))} ${Math.max(5, Math.round(result.image_width * 0.007))}`}
+                    />
+                  )}
                   {detectedObjects.map((obj) => {
                     const [x1, y1, x2, y2] = obj.bbox_xyxy;
                     const color = obj.needs_review ? "#f59e0b" : "#16a34a";
@@ -288,6 +300,16 @@ export default function AiRecognition() {
               {(result.needs_review || (result.decision_status !== "CLASSIFIED" && result.decision_status !== "MULTI_OBJECT_DETECTED") || result.confidence_percent < LOW_CONFIDENCE) && (
                 <p className="ai-warning" role="status">
                   Confidence thấp hoặc cần kiểm tra lại trước khi dùng tự động.
+                </p>
+              )}
+              {result.touches_border && (
+                <p className="ai-warning" role="status">
+                  {result.border_warning || "Vật nằm sát mép ảnh — đặt lại vào giữa khung đỏ"}
+                </p>
+              )}
+              {result.placement_warning && (
+                <p className="ai-warning" role="status">
+                  {result.placement_warning}
                 </p>
               )}
               <p className="muted-label">Thời gian inference: {(result.inference_time_ms ?? 0).toFixed(1)} ms</p>

@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import {
   Battery,
-  Camera,
   MapPin,
   Navigation,
   Radio,
 } from 'lucide-react';
 
 import UsbCameraPreview from '../agv/UsbCameraPreview';
+import AmrCameraPanel from '../amr/AmrCameraPanel';
 import NavigationPanel from '../amr/NavigationPanel';
 import WarehouseMap from '../../map/WarehouseMap';
 import { InfoCard, InfoRow } from './RobotSharedPrimitives';
@@ -95,16 +95,12 @@ export function RobotCamera({ robot }) {
   return (
     <div className="robot-detail-content">
       <section className="robot-info-section">
-        <h3>CAMERA HÀNG HÓA</h3>
+        <h3>CAMERA HÀNG HÓA {robot.robot_type === 'AMR' ? '— TẦNG 3 (CV VER3 + TỰ GIAO KỆ)' : ''}</h3>
 
         {robot.robot_type === 'LINE' ? (
           <UsbCameraPreview />
         ) : (
-          <div className="camera-placeholder">
-            <Camera size={28} />
-            <strong>Chưa có hình ảnh trực tiếp</strong>
-            <span>Camera stream chưa được kết nối.</span>
-          </div>
+          <AmrCameraPanel robot={robot} />
         )}
       </section>
     </div>
