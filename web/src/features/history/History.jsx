@@ -174,7 +174,7 @@ export default function History() {
             <Search size={15} />
             <input
               value={search}
-              placeholder="Tìm task hoặc nội dung sự kiện..."
+              placeholder="Tìm mã nhiệm vụ hoặc nội dung sự kiện…"
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
@@ -195,7 +195,7 @@ export default function History() {
             value={task}
             onChange={(event) => setTask(event.target.value)}
           >
-            <option value="all">Tất cả task</option>
+            <option value="all">Mọi nhiệm vụ</option>
             {tasks.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.task_code}
@@ -207,7 +207,7 @@ export default function History() {
             value={type}
             onChange={(event) => setType(event.target.value)}
           >
-            <option value="all">Tất cả event</option>
+            <option value="all">Mọi loại sự kiện</option>
             {EVENT_TYPES.map((eventType) => (
               <option key={eventType} value={eventType}>
                 {eventType}

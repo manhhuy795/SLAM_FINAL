@@ -30,8 +30,10 @@ firmware/.vscode/
 # Flight telemetry logs (large .jsonl files)
 logs/*.jsonl
 
-# Claude Code local personal overrides
-.claude/settings.local.json
+# Claude Code config stays local, not in the repo
+.claude/
+CLAUDE.md
+.agents/
 
 # OS / IDE / Logs
 .DS_Store

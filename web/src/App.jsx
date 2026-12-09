@@ -5,7 +5,9 @@ import {
 } from "react";
 
 import Header from "./shared/ui/Header";
-import Sidebar from "./shared/ui/Sidebar";
+import Sidebar, { PAGE_IDS } from "./shared/ui/Sidebar";
+import PageHeader from "./shared/ui/PageHeader";
+import NavigationPanel from "./features/robots/amr/NavigationPanel";
 import RobotStatus from "./features/robots/shared/RobotStatus";
 import ActiveTasks from "./features/dashboard/ActiveTasks";
 import WarehouseMap from "./features/map/WarehouseMap";
@@ -38,7 +40,7 @@ const TERMINAL_TASK_STATUSES = new Set([
   "FAILED",
   "CANCELLED",
 ]);
-const PAGES = new Set(['dashboard', 'tasks', 'robots', 'map-products', 'alerts', 'history', 'ai-testing']);
+const PAGES = new Set(PAGE_IDS);
 
 function readNavigation() {
   const params = new URLSearchParams(window.location.search);
@@ -80,7 +82,7 @@ export default function App() {
   const [alerts, setAlerts] = useState([]);
   const [operator, setOperator] = useState(null);
   const [amrLiveOnline, setAmrLiveOnline] = useState(false);
-  const [dashboardRefPath, setDashboardRefPath] = useState(null);
+  const [navRefPath, setNavRefPath] = useState(null);
 
 
   useEffect(() => {
@@ -233,6 +235,7 @@ export default function App() {
         metrics={shellMetrics}
         backendOnline={backendOnline}
         operator={operator}
+        onNavigate={handleNavigate}
         onMenuToggle={() =>
           setSidebarOpen(
             (value) => !value
@@ -266,47 +269,41 @@ export default function App() {
         )}
 
 
-        {/* =========================
-            TRANG TỔNG QUAN
-        ========================== */}
-        {activePage ===
-          "dashboard" && (
+        {activePage === "dashboard" && (
           <main className="dashboard-grid">
-            <section className="dashboard-main-column">
+            <section className="dashboard-main-column" aria-label="Robot và bản đồ">
               <RobotStatus onRobotDetails={(code) => handleNavigate('robots', code)} />
-
+              <WarehouseMap />
               <ActiveTasks operatorId={operator?.id ?? null} />
-
-              <WarehouseMap referencePath={dashboardRefPath} />
             </section>
 
-
-            <section className="dashboard-side-column">
+            <section className="dashboard-side-column" aria-label="Cảnh báo và nhật ký">
               <DashboardSidePanel
                 operatorId={operator?.id ?? null}
-                onReferencePathChange={setDashboardRefPath}
-                onNavigate={
-                  handleNavigate
-                }
+                onNavigate={handleNavigate}
               />
             </section>
           </main>
         )}
 
-
-        {/* =========================
-            TRANG NHIỆM VỤ
-        ========================== */}
         {activePage === "tasks" && (
           <main className="page-content">
             <Tasks operatorId={operator?.id ?? null} />
           </main>
         )}
 
+        {activePage === "inventory" && (
+          <main className="page-content">
+            <MapProducts view="catalog" />
+          </main>
+        )}
 
-        {/* =========================
-            TRANG ROBOT
-        ========================== */}
+        {activePage === "map-products" && (
+          <main className="page-content">
+            <MapProducts view="map" />
+          </main>
+        )}
+
         {activePage === "robots" && (
           <main className="page-content">
             <Robots backendOnline={backendOnline} selectedRobotCode={navigation.robotCode}
@@ -315,44 +312,40 @@ export default function App() {
           </main>
         )}
 
-
-        {/* =========================
-            TRANG BẢN ĐỒ & SẢN PHẨM
-        ========================== */}
-        {activePage ===
-          "map-products" && (
+        {activePage === "navigation" && (
           <main className="page-content">
-            <MapProducts />
+            <div className="page-shell navigation-page">
+              <PageHeader
+                title="Điều hướng & kiểm thử"
+                description="Gửi AMR-01 tới một trạm, chạy các vòng kiểm thử Nav2 và xem báo cáo sai số."
+              />
+              <div className="navigation-layout">
+                <div className="navigation-map">
+                  <WarehouseMap referencePath={navRefPath} />
+                </div>
+                <div className="navigation-controls">
+                  <NavigationPanel onReferencePathChange={setNavRefPath} />
+                </div>
+              </div>
+            </div>
           </main>
         )}
 
+        {activePage === "ai-testing" && (
+          <main className="page-content">
+            <AiRecognition />
+          </main>
+        )}
 
-        {/* =========================
-            TRANG CẢNH BÁO
-        ========================== */}
         {activePage === "alerts" && (
           <main className="page-content">
             <Alerts operatorId={operator?.id ?? null} />
           </main>
         )}
 
-
-        {/* =========================
-            TRANG LỊCH SỬ
-        ========================== */}
         {activePage === "history" && (
           <main className="page-content">
             <History />
-          </main>
-        )}
-
-
-        {/* =========================
-            AI Recognition
-        ========================== */}
-        {activePage === "ai-testing" && (
-          <main className="page-content">
-            <AiRecognition />
           </main>
         )}
       </div>

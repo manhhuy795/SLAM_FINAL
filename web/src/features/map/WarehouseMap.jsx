@@ -273,9 +273,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
     && mapSession?.localization_valid && Date.now()-mapSession.received_at<5000;
   const savedGoal = savedRosVisible && navigationStatus?.goal?.map_context?.map_id===savedMap.id
     ? navigationStatus.goal : null;
-  const mapTitle = mapMode === 'saved' ? 'SAVED MAP (SERVER)' : slamMap
-    ? 'SLAM MAP (OCCUPANCYGRID)'
-    : 'WAREHOUSE MAP (TESTBED)';
+  const mapTitle = mapMode === 'saved' ? 'Bản đồ đã lưu' : slamMap
+    ? 'Bản đồ SLAM trực tiếp'
+    : 'Sơ đồ kho thử nghiệm';
 
 
   return (
@@ -284,12 +284,10 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         <div className="section-title-group">
           <span className="section-indicator section-indicator--orange" />
 
-          <h2>
-            TỔNG QUAN BẢN ĐỒ KHO (THỬ NGHIỆM)
-          </h2>
+          <h2>{mapTitle}</h2>
 
           <span className="section-meta">
-            {view.map ? `${(view.map.width * view.map.resolution).toFixed(2)}m × ${(view.map.height * view.map.resolution).toFixed(2)}m` : '12.0m × 8.0m'}
+            {view.map ? `${(view.map.width * view.map.resolution).toFixed(2)} × ${(view.map.height * view.map.resolution).toFixed(2)} m` : '12.0 × 8.0 m'}
           </span>
         </div>
 
@@ -323,74 +321,42 @@ export default function WarehouseMap({ referencePath = null } = {}) {
       )}
       {showAdvancedMapTools && mapMode === "saved" && view.map && <SavedMapNavigation key={"nav-"+view.map.id} map={view.map} navigation={navigationStatus} onSession={setMapSession} disabled={editingMap || mapSourceBusy} />}
       <SlamStatusStrip status={visibleSlamStatus} />
-      {mapMode === 'live' && view.map && (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 8, fontSize: 12 }}>
-          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+      <div className="map-toolbar">
+        {mapMode === 'live' && view.map ? (
+          <ul className="map-key" aria-label="Chú thích lớp bản đồ">
             {Array.isArray(referencePath) && referencePath.length > 1 && (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ width: 16, height: 0, borderTop: '2px dashed #38bdf8', display: 'inline-block' }} />
-                Đường ước tính ({referencePath.length - 1} đoạn)
-              </span>
+              <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
             )}
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 16, height: 3, background: '#22c55e', display: 'inline-block', borderRadius: 2 }} />
-              Đường thực tế đã đi ({poseTrail.length} điểm)
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 16, height: 3, background: '#facc15', display: 'inline-block', borderRadius: 2 }} />
-              Sa bàn kho (1.455×1.625m)
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ width: 8, height: 8, background: '#ef4444', display: 'inline-block', borderRadius: '50%' }} />
-              Vật cản LiDAR sống ({activeScanPoints?.points?.length ?? 0} điểm)
-            </span>
-          </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
+            {showArenaOverlay && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
+            {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
+          </ul>
+        ) : <span />}
+        <div className="map-toolbar-actions">
+          {mapMode === 'live' && view.map && (
+            <>
+              <button type="button" className="toggle-button" aria-pressed={showLidarScan} onClick={() => setShowLidarScan((v) => !v)}>
+                Tia LiDAR
+              </button>
+              <button type="button" className="toggle-button" aria-pressed={showArenaOverlay} onClick={() => setShowArenaOverlay((v) => !v)}>
+                Sa bàn
+              </button>
+            </>
+          )}
+          <button type="button" className="toggle-button" aria-pressed={showAdvancedMapTools} onClick={() => setShowAdvancedMapTools((v) => !v)}>
+            Tải lên / mô phỏng
+          </button>
+          {mapMode === 'live' && view.map && (
             <button
               type="button"
               className="secondary-button"
-              style={{
-                padding: '4px 10px',
-                fontSize: 12,
-                borderColor: showLidarScan ? '#ef4444' : undefined,
-                color: showLidarScan ? '#b91c1c' : undefined,
-              }}
-              onClick={() => setShowLidarScan((v) => !v)}
-            >
-              {showLidarScan ? 'Ẩn tia LiDAR' : 'Hiện tia LiDAR'}
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              style={{
-                padding: '4px 10px',
-                fontSize: 12,
-                borderColor: showArenaOverlay ? '#eab308' : undefined,
-                color: showArenaOverlay ? '#a16207' : undefined,
-              }}
-              onClick={() => setShowArenaOverlay((v) => !v)}
-            >
-              {showArenaOverlay ? 'Ẩn sa bàn kho' : 'Hiện sa bàn kho'}
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              style={{ padding: '4px 10px', fontSize: 12 }}
               onClick={() => setPoseTrail(slamPose ? [{ x: slamPose.x, y: slamPose.y, frame_id: slamPose.frame_id }] : [])}
             >
-              Xóa vết đường đi
+              Xóa vết
             </button>
-            <button
-              type="button"
-              className="secondary-button"
-              style={{ padding: '4px 10px', fontSize: 12 }}
-              onClick={() => setShowAdvancedMapTools((v) => !v)}
-            >
-              {showAdvancedMapTools ? 'Ẩn Upload / Sim' : 'Upload / Sim'}
-            </button>
-          </div>
+          )}
         </div>
-      )}
+      </div>
       {mapMode==='saved' && savedMap && <div style={{padding:10,background:'var(--surface)',color:'var(--text-primary)',border:'1px solid var(--border)',borderRadius:8,marginBottom:10}}>
         <strong>Hai robot · Một bản đồ WRMS</strong>
         <p style={{fontSize:12,margin:'5px 0'}}>Căn chỉnh ba mốc AGV A, B, D bằng tọa độ mét của bản đồ đang chọn. Chỉ dùng sau khi đo thực tế; không tự kéo giãn 1.54 × 1.51 m.</p>
@@ -443,43 +409,33 @@ function SlamStatusStrip({ status }) {
     tf_available: false,
   };
 
+  const lidarState = values.lidar_status || (values.lidar_online ? 'ONLINE' : 'OFFLINE');
+  const lidarSummary = values.lidar_online && Number.isFinite(values.scan_rate_hz)
+    ? `${values.scan_rate_hz.toFixed(1)} Hz` : lidarState === 'STALE' ? 'trễ' : null;
+
   return (
-    <div className="slam-status-strip" aria-label="SLAM status">
-      <RosStatus label="ROS BRIDGE" online={values.bridge_online} />
+    <div className="slam-status-strip" aria-label="Trạng thái ROS">
+      <RosStatus label="ROS bridge" online={values.bridge_online} />
       <RosStatus label="SLAM" online={values.slam_online} />
-      <RosStatus
-        label="ROS MAP"
-        online={values.map_status === 'RECEIVED'}
-        value={values.map_status}
-      />
-      <RosStatus
-        label="LIDAR"
-        online={values.lidar_online}
-        value={values.lidar_status || 'OFFLINE'}
-        stale={values.lidar_status === 'STALE'}
-      >
-        <span>SCAN {metric(values.scan_rate_hz, 1, 'Hz')}</span>
-        <span title="Scan age at bridge send time + elapsed time since receipt in this browser">
-          AGE {metric(values.last_scan_age_ms, 0, 'ms')}
-        </span>
-        <span>FRAME {values.scan_frame_id || '—'}</span>
-        <span title="Valid finite ranges within LaserScan range_min / range_max">
-          POINTS {values.lidar_online && values.scan_points_total != null
-            ? `${values.scan_points_valid ?? '—'}/${values.scan_points_total}` : '—'}
-        </span>
-        <span>NEAREST {metric(values.lidar_online ? values.nearest_obstacle_m : null, 2, 'm')}</span>
-        <span title="Gap between scans received by bridge; maximum since bridge start">
-          GAP / MAX {metric(values.scan_gap_ms, 0, 'ms')} / {metric(values.scan_max_gap_ms, 0, 'ms')}
-        </span>
-        <span title="Time since this browser received a status update; not end-to-end sensor latency">
-          UPDATE {metric(values.update_age_ms, 0, 'ms')}
-        </span>
-      </RosStatus>
-      <RosStatus
-        label="LOCALIZATION"
-        online={values.localization_available}
-      />
+      <RosStatus label="Bản đồ" online={values.map_status === 'RECEIVED'} />
+      <RosStatus label="LiDAR" online={values.lidar_online} stale={lidarState === 'STALE'} value={lidarSummary} />
+      <RosStatus label="Định vị" online={values.localization_available} />
       <RosStatus label="TF map→base" online={values.tf_available} />
+      <details className="slam-status-details">
+        <summary>Chi tiết LiDAR</summary>
+        <dl>
+          <dt>Trạng thái</dt><dd>{lidarState}</dd>
+          <dt>Tần số quét</dt><dd>{metric(values.scan_rate_hz, 1, 'Hz')}</dd>
+          <dt title="Tuổi bản quét lúc bridge gửi + thời gian từ lúc trình duyệt nhận">Tuổi bản quét</dt><dd>{metric(values.last_scan_age_ms, 0, 'ms')}</dd>
+          <dt>Frame</dt><dd>{values.scan_frame_id || '—'}</dd>
+          <dt title="Số tia hợp lệ trong khoảng range_min..range_max">Điểm hợp lệ</dt>
+          <dd>{values.lidar_online && values.scan_points_total != null ? `${values.scan_points_valid ?? '—'}/${values.scan_points_total}` : '—'}</dd>
+          <dt>Vật cản gần nhất</dt><dd>{metric(values.lidar_online ? values.nearest_obstacle_m : null, 2, 'm')}</dd>
+          <dt title="Khoảng hở giữa hai bản quét; lớn nhất từ khi bridge khởi động">Khoảng hở / lớn nhất</dt>
+          <dd>{metric(values.scan_gap_ms, 0, 'ms')} / {metric(values.scan_max_gap_ms, 0, 'ms')}</dd>
+          <dt title="Thời gian từ lần trình duyệt nhận cập nhật trạng thái gần nhất">Cập nhật</dt><dd>{metric(values.update_age_ms, 0, 'ms')}</dd>
+        </dl>
+      </details>
     </div>
   );
 }
@@ -490,13 +446,15 @@ function metric(value, digits, unit) {
 }
 
 
-function RosStatus({ label, online, value, stale = false, children }) {
+function RosStatus({ label, online, value, stale = false }) {
+  const state = stale ? 'stale' : online ? 'online' : 'offline';
+  const text = stale ? 'trễ' : online ? 'hoạt động' : 'mất kết nối';
   return (
-    <span className={`slam-status-item ${online ? 'slam-status-item--online' : ''} ${stale ? 'slam-status-item--stale' : ''} ${children ? 'slam-status-item--lidar' : ''}`}>
-      <span className="slam-status-dot" />
+    <span className={`slam-status-item slam-status-item--${state}`} title={`${label}: ${text}`}>
+      <span className="slam-status-dot" aria-hidden="true" />
       <span>{label}</span>
-      <strong>{value || (online ? 'ONLINE' : 'OFFLINE')}</strong>
-      {children}
+      {value && <strong>{value}</strong>}
+      <span className="visually-hidden">{text}</span>
     </span>
   );
 }

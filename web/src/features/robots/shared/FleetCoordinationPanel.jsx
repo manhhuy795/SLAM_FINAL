@@ -169,7 +169,7 @@ export default function FleetCoordinationPanel() {
           }}
         >
           <OctagonAlert size={16} />
-          {busyKey === 'fleet_estop' ? 'Đang dừng...' : 'E-STOP TOÀN ĐỘI'}
+          {busyKey === 'fleet_estop' ? 'Đang dừng...' : 'E-STOP toàn đội'}
         </button>
       </div>
 
@@ -237,7 +237,7 @@ export default function FleetCoordinationPanel() {
               {amr.robot_id || 'AMR-01'} (Nav2 / SLAM)
             </h3>
             <span className={`online-badge ${amr.connected ? '' : 'online-badge--offline'}`}>
-              {amr.connected ? 'TRỰC TUYẾN' : 'NGOẠI TUYẾN'}
+              {amr.connected ? 'Trực tuyến' : 'Ngoại tuyến'}
             </span>
           </div>
 
@@ -319,7 +319,7 @@ export default function FleetCoordinationPanel() {
               {agv.robot_id || 'AGV_Ver2'} (Dò line ESP32-S3)
             </h3>
             <span className={`online-badge ${agv.connected ? '' : 'online-badge--offline'}`}>
-              {agv.connected ? 'TRỰC TUYẾN' : 'NGOẠI TUYẾN'}
+              {agv.connected ? 'Trực tuyến' : 'Ngoại tuyến'}
             </span>
           </div>
 

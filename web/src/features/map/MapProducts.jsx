@@ -26,10 +26,12 @@ import {
 import { subscribeRealtime } from '../../services/realtime';
 
 import WarehouseMap from './WarehouseMap';
+import PageHeader from '../../shared/ui/PageHeader';
 
 
-export default function MapProducts() {
-  const [tab, setTab] = useState('map');
+// view="map": the warehouse map and its editor. view="catalog": locations, products, rack stock.
+export default function MapProducts({ view = 'map' }) {
+  const [tab, setTab] = useState(view === 'map' ? 'map' : 'inventory');
   function changeTab(next) {
     if (window.dispatchEvent(new Event('planning:before-leave', { cancelable: true }))) setTab(next);
   }
@@ -133,58 +135,30 @@ export default function MapProducts() {
 
   return (
     <div className="page-shell map-products-page">
-      <div className="page-heading">
-        <div>
-          <span className="page-eyebrow">
-            WRMS / BẢN ĐỒ & SẢN PHẨM
-          </span>
-
-          <h1>
-            Bản đồ kho và quản lý sản phẩm
-          </h1>
-
-          <p>
-            Quản lý vị trí, kệ hàng,
-            khu vực vận hành và sản phẩm
-            trong kho thử nghiệm.
-          </p>
-        </div>
-      </div>
-
-
-      <div
-        className="page-tabs"
-        role="tablist"
-        aria-label="Bản đồ và sản phẩm"
-      >
-        <PageTab
-          active={tab === 'map'}
-          onClick={() => changeTab('map')}
-        >
-          Bản đồ kho
-        </PageTab>
-
-        <PageTab
-          active={tab === 'locations'}
-          onClick={() => changeTab('locations')}
-        >
-          Vị trí
-        </PageTab>
-
-        <PageTab
-          active={tab === 'products'}
-          onClick={() => changeTab('products')}
-        >
-          Sản phẩm
-        </PageTab>
-
-        <PageTab
-          active={tab === 'inventory'}
-          onClick={() => changeTab('inventory')}
-        >
-          Tồn kho kệ{inventory ? ` (${inventory.total_stock}/${inventory.total_capacity})` : ''}
-        </PageTab>
-      </div>
+      {view === 'map' ? (
+        <PageHeader
+          title="Bản đồ kho"
+          description="Bản đồ SLAM của sa bàn với các trạm và khu vực hạn chế. Chọn Tải lên / mô phỏng để đổi bản đồ hoặc chỉnh sửa bố cục."
+        />
+      ) : (
+        <>
+          <PageHeader
+            title="Hàng hóa & vị trí"
+            description="Tồn kho từng kệ, danh mục sản phẩm và các vị trí robot có thể tới."
+          />
+          <div className="page-tabs" role="tablist" aria-label="Hàng hóa và vị trí">
+            <PageTab active={tab === 'inventory'} onClick={() => changeTab('inventory')}>
+              Tồn kho kệ{inventory ? ` (${inventory.total_stock}/${inventory.total_capacity})` : ''}
+            </PageTab>
+            <PageTab active={tab === 'products'} onClick={() => changeTab('products')}>
+              Sản phẩm
+            </PageTab>
+            <PageTab active={tab === 'locations'} onClick={() => changeTab('locations')}>
+              Vị trí & kệ
+            </PageTab>
+          </div>
+        </>
+      )}
 
 
       {error && (
@@ -285,7 +259,7 @@ function LocationsTable({
     <section className="panel management-panel">
       <div className="management-toolbar">
         <div className="management-toolbar-copy">
-          <h2>VỊ TRÍ TRONG KHO</h2>
+          <h2>Vị trí trong kho</h2>
 
           <span>
             {locations.length} vị trí đã cấu hình
@@ -396,8 +370,8 @@ function LocationsTable({
                       />
 
                       {location.is_active
-                        ? 'ĐANG SỬ DỤNG'
-                        : 'TẠM NGƯNG'}
+                        ? 'Đang sử dụng'
+                        : 'Tạm ngưng'}
                     </span>
                   </td>
 
@@ -443,7 +417,7 @@ function ProductsTable({
     <section className="panel management-panel">
       <div className="management-toolbar">
         <div className="management-toolbar-copy">
-          <h2>SẢN PHẨM</h2>
+          <h2>Sản phẩm</h2>
 
           <span>
             {products.length} sản phẩm đã đăng ký

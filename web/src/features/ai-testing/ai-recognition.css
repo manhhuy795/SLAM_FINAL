@@ -32,8 +32,8 @@
 .ai-batch-table th { background: #f8fafc; position: sticky; top: 0; font-weight: 600; }
 .ai-batch-row { cursor: pointer; }
 .ai-batch-row:hover { background: #f1f5f9; }
-.ai-tag-ok { padding: 2px 7px; border-radius: 4px; background: #dcfce7; color: #166534; font-size: 11px; font-weight: 600; }
-.ai-tag-warn { padding: 2px 7px; border-radius: 4px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 600; }
+.ai-tag-ok { padding: 2px 7px; border-radius: 4px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 600; }
+.ai-tag-warn { padding: 2px 7px; border-radius: 4px; background: #fef3c7; color: #92400e; font-size: 12px; font-weight: 600; }
 .ai-recognize-button { margin-top: 14px; }
 .ai-result-main { display: flex; justify-content: space-between; align-items: center; font-size: 19px; font-weight: 700; gap: 12px; }
 .ai-result-main strong { color: var(--orange); white-space: nowrap; }

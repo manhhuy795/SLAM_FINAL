@@ -38,7 +38,7 @@ export default function AmrTelemetryPanel({ robotId }) {
   const rows = [
     ['Luồng Telemetry', telemetry?.state ?? 'OFFLINE'],
     ['Kết nối ESP32-S3', diagnostics?.serial_connected == null ? 'Chưa có'
-      : diagnostics.serial_connected ? 'ĐÃ KẾT NỐI' : 'MẤT KẾT NỐI'],
+      : diagnostics.serial_connected ? 'Đã kết nối' : 'Mất kết nối'],
     ['Trạng thái Encoder', diagnostics?.encoder_online == null
       ? telemetry?.diagnostics_state ?? 'OFFLINE'
       : diagnostics.encoder_online ? 'ONLINE' : 'OFFLINE'],
@@ -51,8 +51,8 @@ export default function AmrTelemetryPanel({ robotId }) {
     ['Góc hướng Odometry (Yaw)', measured(odometry?.yaw, 'rad')],
     ['Vận tốc thẳng', measured(odometry?.linear_mps, 'm/s')],
     ['Vận tốc góc', measured(odometry?.angular_radps, 'rad/s')],
-    ['Khóa E-STOP', diagnostics?.emergency_stop == null ? 'KHÔNG RÕ'
-      : diagnostics.emergency_stop ? 'ĐANG KHÓA (ACTIVE)' : 'ĐÃ MỞ (INACTIVE)'],
+    ['Khóa E-STOP', diagnostics?.emergency_stop == null ? 'Không rõ'
+      : diagnostics.emergency_stop ? 'Đang khóa' : 'Đã mở'],
     ['Pin động cơ (3S)', Number.isFinite(diagnostics?.battery_voltage)
       ? `${diagnostics.battery_voltage.toFixed(2)} V`
         + (Number.isFinite(diagnostics?.battery_percent) ? ` (${Math.round(diagnostics.battery_percent)}%)` : '')

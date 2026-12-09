@@ -1,4 +1,3 @@
-import NavigationPanel from "../robots/amr/NavigationPanel";
 import { useEffect, useState } from 'react';
 
 import {
@@ -217,19 +216,18 @@ export default function DashboardSidePanel({
 
   return (
     <>
-      <NavigationPanel onReferencePathChange={onReferencePathChange} />
       <section className="panel alerts-panel">
         <div className="section-header">
           <div className="section-title-group">
             <span className="section-indicator section-indicator--amber" />
 
             <h2>
-              CẢNH BÁO QUAN TRỌNG
+              Cảnh báo cần chú ý
             </h2>
           </div>
 
           <span className="warning-count">
-            {activeAlertCount} CẢNH BÁO
+            {activeAlertCount} cảnh báo
           </span>
         </div>
 
@@ -271,7 +269,7 @@ export default function DashboardSidePanel({
                     onNavigate?.('alerts')
                   }
                 >
-                  Xem tất cả cảnh báo →
+                  Xem tất cả cảnh báo
                 </button>
               </div>
             </div>
@@ -314,7 +312,7 @@ export default function DashboardSidePanel({
             <span className="section-indicator section-indicator--orange" />
 
             <h2>
-              SỰ KIỆN GẦN ĐÂY
+              Sự kiện gần đây
             </h2>
           </div>
 
@@ -392,7 +390,7 @@ export default function DashboardSidePanel({
               onNavigate?.('history')
             }
           >
-            Xem toàn bộ lịch sử →
+            Xem toàn bộ lịch sử
           </button>
 
           <span>
@@ -408,7 +406,7 @@ export default function DashboardSidePanel({
             <span className="section-indicator section-indicator--orange" />
 
             <h2>
-              TỔNG QUAN NHIỆM VỤ
+              Nhiệm vụ hôm nay
             </h2>
           </div>
 
@@ -443,7 +441,7 @@ export default function DashboardSidePanel({
         <div className="latest-task">
           <div className="latest-task-heading">
             <span>
-              NHIỆM VỤ HOÀN THÀNH GẦN NHẤT
+              Hoàn thành gần nhất
             </span>
 
             <strong>
@@ -564,8 +562,8 @@ function AlertCard({
             onClick={onAcknowledge}
           >
             {busy
-              ? 'ĐANG XỬ LÝ...'
-              : 'XÁC NHẬN'}
+              ? 'Đang xử lý…'
+              : 'Xác nhận'}
           </button>
         )}
 
@@ -577,7 +575,7 @@ function AlertCard({
             type="button"
             disabled
           >
-            ĐÃ XÁC NHẬN
+            Đã xác nhận
           </button>
         )}
       </div>
@@ -760,9 +758,9 @@ function getEventTone(eventType) {
 
 function getSeverityLabel(severity) {
   const labels = {
-    INFO: 'THÔNG TIN',
-    WARNING: 'CẢNH BÁO',
-    CRITICAL: 'NGHIÊM TRỌNG',
+    INFO: 'Thông tin',
+    WARNING: 'Cảnh báo',
+    CRITICAL: 'Nghiêm trọng',
   };
 
   return labels[severity] ?? severity;

@@ -451,9 +451,9 @@ function AlertSummary({
 
 function AlertState({ state }) {
   const labels = {
-    NEW: 'MỚI',
-    ACKNOWLEDGED: 'ĐÃ XÁC NHẬN',
-    RESOLVED: 'ĐÃ XỬ LÝ',
+    NEW: 'Mới',
+    ACKNOWLEDGED: 'Đã xác nhận',
+    RESOLVED: 'Đã xử lý',
   };
 
   return (

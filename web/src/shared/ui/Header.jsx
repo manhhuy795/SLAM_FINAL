@@ -5,6 +5,8 @@ import {
 
 import {
   AlertTriangle,
+  BellRing,
+  Bot,
   Clock3,
   Menu,
   StopCircle,
@@ -28,6 +30,7 @@ export default function Header({
   backendOnline,
   operator,
   onMenuToggle,
+  onNavigate,
 }) {
   const [safeStopOpen, setSafeStopOpen] =
     useState(false);
@@ -141,6 +144,10 @@ export default function Header({
   }[safeStopState];
 
 
+  const robotsOnline = metrics.activeRobots ?? 0;
+  const robotsTotal = metrics.totalRobots ?? 0;
+  const alertCount = metrics.alerts ?? 0;
+
   return (
     <>
       <header className="top-header">
@@ -154,131 +161,58 @@ export default function Header({
             <Menu size={18} />
           </button>
 
-
           <div className="brand-lockup">
-            <span className="brand-mark" />
-
+            <span className="brand-mark" aria-hidden="true" />
             <div className="brand-copy">
-              <div className="brand-title-row">
-                <span className="brand-title">
-                  WRMS CONTROL
-                </span>
-
-                <span className="brand-divider">
-                  |
-                </span>
-
-                <span className="brand-subtitle">
-                  Warehouse Testbed
-                </span>
-              </div>
+              <span className="brand-title">WRMS</span>
+              <span className="brand-subtitle">Kho thử nghiệm AMR</span>
             </div>
           </div>
-
-
-          <div className="header-separator" />
-
-
-          <div className="system-badge">
-            <span className="muted-label">
-              System:
-            </span>
-
-            <span
-              className={
-                backendOnline
-                  ? 'status-dot status-dot--green'
-                  : 'status-dot'
-              }
-            />
-
-            <span
-              className={
-                backendOnline
-                  ? 'system-online'
-                  : 'muted-label'
-              }
-            >
-              {backendOnline
-                ? 'ONLINE'
-                : 'OFFLINE'}
-            </span>
-          </div>
         </div>
 
+        <div className="header-status" aria-label="Trạng thái hệ thống">
+          <span className={`status-pill ${backendOnline ? 'status-pill--ok' : 'status-pill--off'}`}>
+            <span className="status-dot" aria-hidden="true" />
+            {backendOnline ? 'Máy chủ đã kết nối' : 'Mất kết nối máy chủ'}
+          </span>
 
-        <div className="quick-metrics">
-          <Metric
-            label="Robot"
-            value={metrics.totalRobots}
-          />
+          <span className={`status-pill ${robotsOnline > 0 ? 'status-pill--ok' : 'status-pill--idle'}`}>
+            <Bot size={14} aria-hidden="true" />
+            {robotsOnline}/{robotsTotal} robot trực tuyến
+          </span>
 
-          <Metric
-            label="Hoạt động"
-            value={metrics.activeRobots}
-            tone="green"
-          />
-
-          <Metric
-            label="Đang rảnh"
-            value={metrics.idleRobots}
-            tone="muted"
-          />
-
-          <Metric
-            label="Nhiệm vụ"
-            value={metrics.activeTasks}
-            tone="orange"
-          />
-
-          <Metric
-            label="Cảnh báo"
-            value={metrics.alerts}
-            tone="amber"
-          />
+          <button
+            type="button"
+            className={`status-pill status-pill--button ${alertCount > 0 ? 'status-pill--warn' : 'status-pill--idle'}`}
+            onClick={() => onNavigate?.('alerts')}
+          >
+            <BellRing size={14} aria-hidden="true" />
+            {alertCount > 0 ? `${alertCount} cảnh báo cần xử lý` : 'Không có cảnh báo'}
+          </button>
         </div>
-
 
         <div className="header-actions">
-          <div className="time-chip">
-            <Clock3 size={14} />
-
-            <strong>
-              {formatTime(time)}
-            </strong>
-
-            <span>LOCAL</span>
-          </div>
-
+          <time className="time-chip" dateTime={time.toISOString()}>
+            <Clock3 size={14} aria-hidden="true" />
+            {formatTime(time)}
+          </time>
 
           <button
             className="safe-stop-button"
             type="button"
-            onClick={() =>
-              setSafeStopOpen(true)
-            }
+            onClick={() => setSafeStopOpen(true)}
           >
-            <StopCircle size={15} />
-
-            <span>
-              DỪNG AN TOÀN
-            </span>
+            <StopCircle size={16} aria-hidden="true" />
+            <span>Dừng an toàn</span>
           </button>
 
-
-          <div className="operator-block">
-            <div className="operator-avatar">
-              OP
+          <div className="operator-block" title={operator?.operator_code ?? ''}>
+            <div className="operator-avatar" aria-hidden="true">
+              {initials(operator?.full_name)}
             </div>
-
             <div className="operator-copy">
-              <strong>
-                {operator?.full_name ?? 'Chưa có operator'}
-              </strong>
-
-              <span>
-                {operator?.operator_code ?? 'Testbed'}
-              </span>
+              <strong>{operator?.full_name ?? 'Chưa chọn người vận hành'}</strong>
+              <span>{operator?.operator_code ?? 'Người vận hành'}</span>
             </div>
           </div>
         </div>
@@ -364,26 +298,10 @@ export default function Header({
 }
 
 
-function Metric({
-  label,
-  value,
-  tone = 'default',
-}) {
-  return (
-    <div className="metric-item">
-      <span>
-        {label}:
-      </span>
-
-      <strong
-        className={
-          `metric-value metric-value--${tone}`
-        }
-      >
-        {String(value).padStart(2, '0')}
-      </strong>
-    </div>
-  );
+function initials(name) {
+  if (!name) return 'OP';
+  const parts = String(name).trim().split(/\s+/);
+  return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : parts[0].slice(0, 2)).toUpperCase();
 }
 
 
@@ -392,6 +310,8 @@ function formatTime(date) {
     'vi-VN',
     {
       hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
     }
   );
 }

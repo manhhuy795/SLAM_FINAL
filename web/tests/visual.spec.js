@@ -49,6 +49,7 @@ async function mockBackend(page, mode) {
       '/operators': [{ id: 1, name: 'QA Operator' }],
       '/locations': [],
       '/products': [],
+      '/inventory': { total_stock: 0, total_capacity: 0, utilization_pct: 0, racks: [] },
       '/history': [],
       '/ros/state': { bridge_online: true, slam_online: true, nav2_online: true,
         map_status: 'RECEIVED', lidar_online: true, localization_available: true,
@@ -67,6 +68,8 @@ async function mockBackend(page, mode) {
               fault_reason: 'QA fault', serial_error: '' },
             odometry: { x: 0.2, y: 0.3, yaw: 0, linear_mps: 0, angular_radps: 0 },
             last_update: Date.now() / 1000 },
+      '/ros/navigation/benchmark-reports': [],
+      '/ros/scan-points':{ frame_id: 'map', points: [], timestamp: Date.now() / 1000 },
       '/ros/navigation/status': { state: 'IDLE', goal: null, distance_remaining: null },
       '/ros/navigation/path': { frame_id: 'map', poses: [{ x: 0.5, y: 0.5 }, { x: 2, y: 1.5 }] },
       '/ros/map-session': { enabled: false, state: 'OFFLINE', map_id: null, map_hash: null },
@@ -125,7 +128,7 @@ async function checkPage(page, network) {
   expect(layout.overflows).toEqual([]);
   expect(layout.overlap).toBe(0);
   expect(await page.locator('body').evaluate(element =>
-    getComputedStyle(element).backgroundColor)).toBe('rgb(248, 250, 252)');
+    getComputedStyle(element).backgroundColor)).toBe('rgb(242, 244, 247)');
   expect(network.blocked).toEqual([]);
   expect(network.unknown).toEqual([]);
   expect(network.errors).toEqual([]);
@@ -155,13 +158,13 @@ for (const size of sizes) {
       await page.goto('/');
       await expect(page.locator('.dashboard-grid')).toBeVisible();
       await expect(page.locator('.robot-card--green')).toContainText('LINE-01');
-      await expect(page.locator('.robot-card--orange')).toContainText('2.0, 1.5 m');
+      await expect(page.locator('.robot-card--orange')).toContainText('2.00, 1.50 m');
       await expect(page.locator('.robot-card--green')).toContainText('N/A');
       await expect(page.locator('.robot-card')).toHaveCount(2);
       await expect(page.locator('.robot-card').getByRole('button', { name: 'Xem chi tiết robot' })).toHaveCount(2);
       await expect(page.getByRole('img', { name: /Sơ đồ thử nghiệm AGV/ })).toHaveCount(0);
       await expect(page.locator('.agv-camera-preview')).toHaveCount(0);
-      await expect(page.getByLabel('SLAM status')).toBeVisible();
+      await expect(page.getByLabel('Trạng thái ROS')).toBeVisible();
       await expect(page.locator('.warehouse-map-schematic svg')).toBeVisible();
       await expect(page.locator('.warehouse-map-schematic [fill="url(#hazard-pattern)"]')).toBeVisible();
       await expect(page.locator('.warehouse-map-schematic').getByText('AMR-01')).toBeVisible();
@@ -174,6 +177,7 @@ for (const size of sizes) {
     test('live map and AMR path', async ({ page }) => {
       const network = await mockBackend(page, 'live');
       await page.goto('/');
+      await page.locator('.dashboard-grid').getByRole('button', { name: 'Tải lên / mô phỏng' }).click();
       await expect(page.getByRole('button', { name: 'Live Map (ROS 2)' })).toHaveAttribute('aria-pressed', 'true');
       const canvas = page.getByRole('img', { name: 'SLAM occupancy grid and robot pose' });
       await expect(canvas).toBeVisible();
@@ -192,6 +196,8 @@ for (const size of sizes) {
     test('saved map, AGV overlay, and map editor', async ({ page }) => {
       const network = await mockBackend(page, 'saved');
       await page.goto('/');
+      await page.locator('.dashboard-grid').getByRole('button', { name: 'Tải lên / mô phỏng' }).click();
+      await page.getByRole('button', { name: 'Saved Map (server)' }).click();
       await expect(page.getByRole('button', { name: 'Saved Map (server)' })).toHaveAttribute('aria-pressed', 'true');
       await expect(page.locator('.planning-editor')).toBeVisible();
       await expect(page.getByLabel('AGV LINE-01')).toBeVisible();
@@ -219,6 +225,9 @@ test('sidebar reaches every page at desktop and mobile', async ({ browser }) => 
     await screenshot(page, `${size.width}x${size.height}-tasks`);
     await checkPage(page, network);
     await openNav(page, 2);
+    await expect(page.getByRole('heading', { name: 'Hàng hóa & vị trí' })).toBeVisible();
+    await checkPage(page, network);
+    await openNav(page, 4);
     await expect(page.getByRole('heading', { name: 'Quản lý robot' })).toBeVisible();
     await screenshot(page, `${size.width}x${size.height}-robots`);
     await checkPage(page, network);
@@ -226,10 +235,17 @@ test('sidebar reaches every page at desktop and mobile', async ({ browser }) => 
     await expect(page.locator('.map-products-page')).toBeVisible();
     await screenshot(page, `${size.width}x${size.height}-map-page`);
     await checkPage(page, network);
-    await openNav(page, 4);
+    await openNav(page, 5);
+    await expect(page.getByRole('heading', { name: 'Điều hướng & kiểm thử' })).toBeVisible();
+    await screenshot(page, `${size.width}x${size.height}-navigation`);
+    await checkPage(page, network);
+    await openNav(page, 6);
+    await expect(page.getByRole('heading', { name: 'Nhận diện hàng hóa' })).toBeVisible();
+    await checkPage(page, network);
+    await openNav(page, 7);
     await expect(page.getByRole('heading', { name: 'Quản lý cảnh báo' })).toBeVisible();
     await checkPage(page, network);
-    await openNav(page, 5);
+    await openNav(page, 8);
     await expect(page.getByRole('heading', { name: 'Lịch sử vận hành' })).toBeVisible();
     await screenshot(page, `${size.width}x${size.height}-history`);
     await checkPage(page, network);
@@ -323,7 +339,7 @@ test('LINE mission configuration stays in Robot Management and preview is read-o
   await page.goto('/?page=robots&robot=LINE-01');
   const config = page.getByLabel('AGV mission configuration');
   await expect(config).toBeVisible();
-  await expect(config).toContainText('MISSION CONFIGURATION');
+  await expect(config).toContainText('Cấu hình hành trình');
   await expect(config).toContainText('HOME: select an existing active location');
   await expect(config).toContainText('BLOCKED');
   await config.getByLabel('Cargo class').selectOption('cylinder');
@@ -338,7 +354,7 @@ test('dashboard robot links, history and invalid direct link', async ({ page }) 
   await page.goto('/');
   await page.locator('.robot-card--green').getByRole('button', { name: 'Xem chi tiết robot' }).click();
   await expect(page).toHaveURL(/page=robots&robot=LINE-01/);
-  await expect(page.locator('.sidebar-link--active')).toContainText('Robot');
+  await expect(page.locator('.sidebar-link--active')).toContainText('Đội robot');
   await expect(page.locator('.robot-detail-page h2')).toHaveText('LINE-01');
   await page.goBack();
   await expect(page.locator('.dashboard-grid')).toBeVisible();

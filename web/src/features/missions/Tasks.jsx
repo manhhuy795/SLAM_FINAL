@@ -434,7 +434,7 @@ export default function Tasks({ operatorId }) {
               <input
                 type="text"
                 value={search}
-                placeholder="Tìm Task ID, sản phẩm hoặc robot..."
+                placeholder="Tìm mã nhiệm vụ, sản phẩm hoặc robot…"
                 onChange={(event) =>
                   setSearch(event.target.value)
                 }
@@ -552,9 +552,9 @@ export default function Tasks({ operatorId }) {
                         </td>
 
 
-                        <td>
-                          {task.product_code}{' '}
-                          {task.product_name}
+                        <td className="cell-stack">
+                          <span>{task.product_name}</span>
+                          <small>{task.product_code}</small>
                         </td>
 
 
@@ -566,13 +566,9 @@ export default function Tasks({ operatorId }) {
 
                         <td>
                           <span className="task-route-cell">
-                            {task.pickup_location_name ??
-                              task.pickup_location_code}
-
-                            <span>→</span>
-
-                            {task.dropoff_location_name ??
-                              task.dropoff_location_code}
+                            <span>{task.pickup_location_name ?? task.pickup_location_code}</span>
+                            <span aria-hidden="true">→</span>
+                            <span>{task.dropoff_location_name ?? task.dropoff_location_code}</span>
                           </span>
                         </td>
 
@@ -811,7 +807,7 @@ function TaskDetail({
       <div className="task-detail-header">
         <div>
           <span>
-            CHI TIẾT NHIỆM VỤ
+            Chi tiết nhiệm vụ
           </span>
 
           <h2>
@@ -873,7 +869,7 @@ function TaskDetail({
 
       <div className="task-detail-section">
         <div className="task-detail-section-title">
-          VÒNG ĐỜI NHIỆM VỤ
+          Các bước thực hiện
         </div>
 
         <div className="task-lifecycle">
@@ -933,7 +929,7 @@ function TaskDetail({
 
       <div className="task-detail-section">
         <div className="task-detail-section-title">
-          XÁC NHẬN HÀNG HÓA
+          Xác nhận hàng hóa
         </div>
 
         <div className="camera-proof-grid">
@@ -990,7 +986,7 @@ function TaskDetail({
               onClick={onStart}
             >
               <CirclePlay size={15} />
-              START TASK
+              Bắt đầu nhiệm vụ
             </button>
           )}
 

@@ -35,7 +35,7 @@ export default function RestrictedZone() {
         fontWeight="700"
         dominantBaseline="hanging"
       >
-        KHU VỰC HẠN CHẾ
+        Khu vực hạn chế
       </text>
     </g>
   );

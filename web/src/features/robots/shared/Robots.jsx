@@ -298,7 +298,7 @@ export default function Robots({
           <div className="section-header">
             <div className="section-title-group">
               <span className="section-indicator section-indicator--orange" />
-              <h2>DANH SÁCH ROBOT</h2>
+              <h2>Danh sách robot</h2>
             </div>
 
             <span className="section-caption mono">{robots.length} robot</span>
@@ -331,7 +331,7 @@ export default function Robots({
                   </div>
 
                   <span className={`online-badge ${online ? '' : 'online-badge--offline'}`}>
-                    {online ? 'TRỰC TUYẾN' : 'NGOẠI TUYẾN'}
+                    {online ? 'Trực tuyến' : 'Ngoại tuyến'}
                   </span>
                 </button>
               );
@@ -384,8 +384,8 @@ export default function Robots({
                 />
                 <strong>
                   {(robot.robot_type === 'LINE' ? agvState?.connected : amrLiveOnline)
-                    ? 'TRỰC TUYẾN'
-                    : 'NGOẠI TUYẾN'}
+                    ? 'Trực tuyến'
+                    : 'Ngoại tuyến'}
                 </strong>
               </div>
             </div>
@@ -439,7 +439,7 @@ export default function Robots({
           )}
 
           {tab === 'navigation' && (
-            <RobotNavigation robot={robot} task={activeTask} live={amrLive} />
+            <RobotNavigation robot={robot} task={activeTask} live={amrLive} onOpenNavigation={onNavigate ? () => onNavigate('navigation') : null} />
           )}
 
           {tab === 'sensors' && <AmrTelemetryPanel robotId={robot.id} />}

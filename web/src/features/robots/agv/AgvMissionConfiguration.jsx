@@ -91,7 +91,7 @@ export default function AgvMissionConfiguration({ robot, operatorId, agvState, o
   const currentMap = config?.selected_map;
 
   return <section className="robot-info-section agv-mission-config" aria-label="AGV mission configuration">
-    <h3>MISSION CONFIGURATION</h3>
+    <h3>Cấu hình hành trình</h3>
     <p>Robot: <strong>{robot.robot_code}</strong> · Saved Map: <strong>{currentMap?.name ?? 'N/A'}</strong></p>
     <p className="agv-readiness">
       <strong>{config?.simulation_status ?? 'BLOCKED'}</strong>

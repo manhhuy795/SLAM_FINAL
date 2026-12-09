@@ -421,7 +421,7 @@ export default function AmrCameraPanel({ robot }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400e', fontWeight: 700, fontSize: '14px' }}>
             <Lock size={17} />
             <span>
-              ĐÃ TỚI {activeRackCode || 'KỆ ĐÍCH'} ({activeTask.task_code}) — KHÓA CHỜ BỎ ĐÚNG VẬT PHẨM
+              ĐÃ TỚI {activeRackCode || 'Kệ đích'} ({activeTask.task_code}) — KHÓA CHỜ BỎ ĐÚNG VẬT PHẨM
             </span>
           </div>
           <div style={{ fontSize: '13px', color: '#78350f' }}>
@@ -560,7 +560,7 @@ export default function AmrCameraPanel({ robot }) {
         {/* Live feed */}
         <div style={{ border: '1px solid rgba(148,163,184,0.35)', borderRadius: '10px', padding: '10px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '12px' }}>
-            <strong>LIVE CAMERA TẦNG 3</strong>
+            <strong>Camera tầng 3</strong>
             {sourceMode === 'browser' && (
               <button
                 type="button"
@@ -707,7 +707,7 @@ export default function AmrCameraPanel({ robot }) {
         {/* Annotated CV snapshot */}
         <div style={{ border: '1px solid rgba(148,163,184,0.35)', borderRadius: '10px', padding: '10px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '12px' }}>
-            <strong>KẾT QUẢ NHẬN DIỆN CV VER3</strong>
+            <strong>Kết quả nhận diện (CV Ver3)</strong>
             {recognition?.inference_time_ms != null && (
               <span className="mono">{recognition.inference_time_ms} ms · {detectedObjects.length} vật thể</span>
             )}
@@ -904,7 +904,7 @@ export default function AmrCameraPanel({ robot }) {
             fontSize: '13px',
           }}
         >
-          <strong>{verifyResult.verified ? 'ĐÃ XÁC MINH DỠ HÀNG:' : 'CHƯA MỞ KHÓA:'}</strong> {verifyResult.message}
+          <strong>{verifyResult.verified ? 'Đã xác minh dỡ hàng:' : 'Chưa mở khóa:'}</strong> {verifyResult.message}
         </div>
       )}
 

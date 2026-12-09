@@ -1,51 +1,53 @@
 import {
   BellRing,
   Bot,
+  Boxes,
   ClipboardList,
   History,
   LayoutDashboard,
   Map,
-  Cpu,
+  Navigation,
+  ScanSearch,
 } from 'lucide-react';
 
 
-const navItems = [
+// Grouped by the operator's job: run the warehouse, run the robots, review what happened.
+export const navGroups = [
   {
-    id: 'dashboard',
-    label: 'Tổng quan',
-    icon: LayoutDashboard,
+    id: 'overview',
+    items: [
+      { id: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
+    ],
   },
   {
-    id: 'tasks',
-    label: 'Nhiệm vụ',
-    icon: ClipboardList,
+    id: 'warehouse',
+    label: 'Kho hàng',
+    items: [
+      { id: 'tasks', label: 'Nhiệm vụ vận chuyển', icon: ClipboardList },
+      { id: 'inventory', label: 'Hàng hóa & vị trí', icon: Boxes },
+      { id: 'map-products', label: 'Bản đồ kho', icon: Map },
+    ],
   },
   {
     id: 'robots',
     label: 'Robot',
-    icon: Bot,
+    items: [
+      { id: 'robots', label: 'Đội robot', icon: Bot },
+      { id: 'navigation', label: 'Điều hướng & kiểm thử', icon: Navigation },
+      { id: 'ai-testing', label: 'Nhận diện hàng hóa', icon: ScanSearch },
+    ],
   },
   {
-    id: 'map-products',
-    label: 'Bản đồ & Sản phẩm',
-    icon: Map,
-  },
-  {
-    id: 'alerts',
-    label: 'Cảnh báo',
-    icon: BellRing,
-  },
-  {
-    id: 'history',
-    label: 'Lịch sử',
-    icon: History,
-  },
-  {
-    id: 'ai-testing',
-    label: 'AI Recognition',
-    icon: Cpu,
+    id: 'monitoring',
+    label: 'Giám sát',
+    items: [
+      { id: 'alerts', label: 'Cảnh báo', icon: BellRing },
+      { id: 'history', label: 'Lịch sử vận hành', icon: History },
+    ],
   },
 ];
+
+export const PAGE_IDS = navGroups.flatMap((group) => group.items.map((item) => item.id));
 
 
 export default function Sidebar({
@@ -55,71 +57,48 @@ export default function Sidebar({
   onNavigate,
 }) {
   return (
-    <aside
-      className={
-        `sidebar ${
-          open
-            ? 'sidebar--open'
-            : ''
-        }`
-      }
-    >
-      <div>
-        <div className="sidebar-title">
-          ĐIỀU HƯỚNG
-        </div>
+    <aside className={`sidebar ${open ? 'sidebar--open' : ''}`}>
+      <nav className="sidebar-nav" aria-label="Điều hướng chính">
+        {navGroups.map((group) => (
+          <div key={group.id} className="sidebar-group">
+            {group.label && (
+              <div className="sidebar-group-label" id={`nav-group-${group.id}`}>
+                {group.label}
+              </div>
+            )}
 
+            <ul aria-labelledby={group.label ? `nav-group-${group.id}` : undefined}>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activePage === item.id;
+                const badge = item.id === 'alerts' ? alertCount : 0;
 
-        <nav
-          className="sidebar-nav"
-          aria-label="Điều hướng chính"
-        >
-          {navItems.map((item) => {
-            const Icon = item.icon;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className={`sidebar-link ${active ? 'sidebar-link--active' : ''}`}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => onNavigate(item.id)}
+                    >
+                      <span className="sidebar-link-main">
+                        <Icon size={17} aria-hidden="true" />
+                        <span>{item.label}</span>
+                      </span>
 
-            const active =
-              activePage === item.id;
-
-            const badge =
-              item.id === 'alerts'
-                ? alertCount
-                : 0;
-
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={
-                  `sidebar-link ${
-                    active
-                      ? 'sidebar-link--active'
-                      : ''
-                  }`
-                }
-                onClick={() =>
-                  onNavigate(item.id)
-                }
-              >
-                <span className="sidebar-link-main">
-                  <Icon size={17} />
-
-                  <span>
-                    {item.label}
-                  </span>
-                </span>
-
-
-                {badge > 0 && (
-                  <span className="alert-badge">
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      </div>
+                      {badge > 0 && (
+                        <span className="alert-badge" aria-label={`${badge} cảnh báo chưa xử lý`}>
+                          {badge}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
     </aside>
   );
 }

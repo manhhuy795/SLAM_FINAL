@@ -257,7 +257,7 @@ export default function ActiveTasks({ operatorId }) {
         <div className="section-title-group">
           <span className="section-indicator section-indicator--orange" />
 
-          <h2>ACTIVE TASKS</h2>
+          <h2>Nhiệm vụ đang chạy</h2>
 
           <span className="section-meta section-meta--green">
             [{activeTasks.length} Đang thực hiện]
@@ -280,7 +280,7 @@ export default function ActiveTasks({ operatorId }) {
               <th>Điểm lấy hàng</th>
               <th>Điểm đến</th>
               <th>Trạng thái</th>
-              <th>TIẾN ĐỘ</th>
+              <th>Tiến độ</th>
               <th>ETA</th>
 
               <th className="text-right">

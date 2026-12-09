@@ -58,7 +58,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "TO_HOME",
-    label: "← VỀ HOME",
+    label: "Về HOME",
     badge: "(0.00, 0.00)",
     waypoints: [
       { label: "HOME", x: 0.0, y: 0.0, yaw: 3.14 },
@@ -66,7 +66,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_4",
-    label: "VÒNG THUẬN 4 KỆ (2→1→3→HOME)",
+    label: "Vòng thuận 4 kệ (2→1→3→HOME)",
     badge: "Đủ vòng",
     isLoop: true,
     waypoints: [
@@ -78,7 +78,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_4_REV",
-    label: "VÒNG NGƯỢC 4 KỆ (3→1→2→HOME)",
+    label: "Vòng ngược 4 kệ (3→1→2→HOME)",
     badge: "Ngược chiều",
     isLoop: true,
     waypoints: [
@@ -90,7 +90,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_CROSS",
-    label: "CHỮ THẬP (+) QUA CENTER (C→1→C→2→C→3→HOME)",
+    label: "Chữ thập qua CENTER (C→1→C→2→C→3→HOME)",
     badge: "Stress CENTER",
     isLoop: true,
     waypoints: [
@@ -105,7 +105,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_ZIGZAG_2_3",
-    label: "ĐẢO CHÉO KỆ 2 ↔ KỆ 3 (2→3→2→HOME)",
+    label: "Đảo chéo kệ 2 ↔ kệ 3 (2→3→2→HOME)",
     badge: "Xoay 180°",
     isLoop: true,
     waypoints: [
@@ -117,7 +117,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_SHUTTLE_1",
-    label: "TRỤC DỌC HOME ↔ KỆ 1 (1→HOME)",
+    label: "Trục dọc HOME ↔ kệ 1 (1→HOME)",
     badge: "Trục dài",
     isLoop: true,
     waypoints: [
@@ -127,7 +127,7 @@ const WAREHOUSE_ROUTES = [
   },
   {
     id: "LOOP_TRIANGLE",
-    label: "TAM GIÁC 3 KỆ (C→2→3→1→HOME)",
+    label: "Tam giác 3 kệ (C→2→3→1→HOME)",
     badge: "Cua chéo",
     isLoop: true,
     waypoints: [
@@ -171,7 +171,7 @@ const SUITE_ALL_WAYPOINTS = buildCombinedSuiteWaypoints(WAREHOUSE_ROUTES, SUITE_
 
 WAREHOUSE_ROUTES.push({
   id: "SUITE_ALL_X3",
-  label: `TỔNG HỢP 6 VÒNG × 3 LẦN (${SUITE_ALL_WAYPOINTS.length} chặng)`,
+  label: `Trọn bộ 6 bài × 3 lần (${SUITE_ALL_WAYPOINTS.length} chặng)`,
   badge: "Full benchmark",
   isLoop: false,
   isSuite: true,
@@ -752,12 +752,10 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       <div className="section-header">
         <div className="section-title-group">
           <span className="section-indicator section-indicator--orange" />
-          <h2>NAV2 NAVIGATION</h2>
+          <h2>Điều hướng Nav2</h2>
         </div>
-        <span className={status?.nav2_online
-          ? "system-online"
-          : "muted-label"}>
-          Nav2 {status?.nav2_online ? "ONLINE" : "OFFLINE"}
+        <span className={`online-badge ${status?.nav2_online ? "" : "online-badge--offline"}`}>
+          Nav2 {status?.nav2_online ? "sẵn sàng" : "ngoại tuyến"}
         </span>
       </div>
 
@@ -766,17 +764,17 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       )}
 
       <div className="navigation-status-grid">
-        <span>STATUS <strong>{status?.state ?? "IDLE"}</strong></span>
-        <span>X <strong>{formatNumber(currentGoal?.x)}</strong></span>
-        <span>Y <strong>{formatNumber(currentGoal?.y)}</strong></span>
-        <span>YAW <strong>{formatNumber(currentGoal?.yaw)}</strong></span>
-        <span>DISTANCE <strong>{formatNumber(displayedDistance)}</strong></span>
+        <span>Trạng thái <strong>{status?.state ?? "IDLE"}</strong></span>
+        <span>Đích x <strong>{formatNumber(currentGoal?.x)}</strong></span>
+        <span>Đích y <strong>{formatNumber(currentGoal?.y)}</strong></span>
+        <span>Hướng <strong>{formatNumber(currentGoal?.yaw)}</strong></span>
+        <span>Còn lại (m) <strong>{formatNumber(displayedDistance)}</strong></span>
       </div>
 
       <div className="navigation-mode-switch" aria-label="Navigation goal mode">
         {[
-          { id: "WAREHOUSE", label: "SA BÀN KHO (1.45×1.63M)" },
-          { id: "MANUAL", label: "TỌA ĐỘ TỰ NHẬP (X, Y)" },
+          { id: "WAREHOUSE", label: "Trạm trên sa bàn" },
+          { id: "MANUAL", label: "Nhập tọa độ (x, y)" },
         ].map((item) => (
           <button
             key={item.id}
@@ -796,7 +794,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       <form className="navigation-form" onSubmit={handleSend}>
         {mode === "LOCATION" && (
           <label className="navigation-location-field">
-            LOCATION
+            Vị trí
             <select
               value={selectedLocationId}
               onChange={(event) => {
@@ -805,7 +803,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               }}
               disabled={active || busy}
             >
-              <option value="">Select active location</option>
+              <option value="">Chọn vị trí</option>
               {activeLocations.map((location) => (
                 <option key={location.id} value={location.id}>
                   {location.code} — {location.name}
@@ -818,54 +816,46 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         {isMultiRoute ? (
           <>
             {mode === "WAREHOUSE" ? (
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "6px",
-                  width: "100%",
-                }}
-              >
-                {WAREHOUSE_ROUTES.map((route) => {
-                  const selected = route.id === selectedWarehouseRoute.id;
-                  return (
-                    <button
-                      key={route.id}
-                      type="button"
-                      onClick={() => {
-                        setWarehouseRouteId(route.id);
-                        setSquareRun({
-                          active: false,
-                          index: -1,
-                          lap: 0,
-                          totalLaps: 1,
-                          completedLaps: 0,
-                          outcome: null,
-                          lastCommandId: null,
-                        });
-                        setError(null);
-                      }}
-                      disabled={active || squareRun.active || busy}
-                      style={{
-                        padding: "6px 10px",
-                        borderRadius: "6px",
-                        fontSize: "12px",
-                        cursor: "pointer",
-                        border: selected ? "1.5px solid #ea580c" : "1px solid #d1d5db",
-                        background: selected ? "rgba(234, 88, 12, 0.12)" : "#fff",
-                        color: selected ? "#9a3412" : "#374151",
-                        fontWeight: selected ? 700 : 500,
-                      }}
-                    >
-                      {route.label}
-                    </button>
-                  );
-                })}
+              <div className="route-picker">
+                {[
+                  { title: "Đi tới một trạm", routes: WAREHOUSE_ROUTES.filter((r) => !r.isLoop && !r.isSuite) },
+                  { title: "Bài kiểm thử", routes: WAREHOUSE_ROUTES.filter((r) => r.isLoop || r.isSuite) },
+                ].map((group) => (
+                  <fieldset key={group.title} className="route-group">
+                    <legend>{group.title}</legend>
+                    <div className="choice-list">
+                      {group.routes.map((route) => (
+                        <button
+                          key={route.id}
+                          type="button"
+                          className="choice-chip"
+                          aria-pressed={route.id === selectedWarehouseRoute.id}
+                          onClick={() => {
+                            setWarehouseRouteId(route.id);
+                            setSquareRun({
+                              active: false,
+                              index: -1,
+                              lap: 0,
+                              totalLaps: 1,
+                              completedLaps: 0,
+                              outcome: null,
+                              lastCommandId: null,
+                            });
+                            setError(null);
+                          }}
+                          disabled={active || squareRun.active || busy}
+                        >
+                          {route.label}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                ))}
               </div>
             ) : mode === "L_SHAPE" ? (
               <>
                 <label>
-                  TIẾN X (M)
+                  Tiến x (m)
                   <input
                     type="number"
                     step="0.05"
@@ -877,7 +867,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                   />
                 </label>
                 <label>
-                  RẼ PHẢI Y (M)
+                  Rẽ phải y (m)
                   <input
                     type="number"
                     step="0.05"
@@ -891,7 +881,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               </>
             ) : (
               <label>
-                CẠNH (M)
+                Cạnh (m)
                 <input
                   type="number"
                   step="0.05"
@@ -904,35 +894,18 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               </label>
             )}
             {mode === "WAREHOUSE" && selectedWarehouseRoute.isLoop && (
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: "8px",
-                  width: "100%",
-                  fontSize: "12px",
-                }}
-              >
-                <span style={{ fontWeight: 700, color: "#374151" }}>Số vòng lặp kiểm thử:</span>
+              <div className="run-row">
+                <span className="run-row-label">Số lần lặp</span>
                 {REPEAT_OPTIONS.map((cnt) => {
                   const chosen = repeatCount === cnt;
                   return (
                     <button
                       key={`rep-${cnt}`}
                       type="button"
+                      className="choice-chip choice-chip--small"
+                      aria-pressed={chosen}
                       onClick={() => setRepeatCount(cnt)}
                       disabled={active || squareRun.active || busy}
-                      style={{
-                        padding: "4px 10px",
-                        borderRadius: "999px",
-                        fontSize: "12px",
-                        cursor: "pointer",
-                        border: chosen ? "1.5px solid #ea580c" : "1px solid #d1d5db",
-                        background: chosen ? "rgba(234, 88, 12, 0.14)" : "#fff",
-                        color: chosen ? "#9a3412" : "#374151",
-                        fontWeight: chosen ? 700 : 500,
-                      }}
                     >
                       {cnt} vòng
                     </button>
@@ -940,22 +913,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 })}
                 {(squareRun.active || squareRun.outcome) && squareRun.totalLaps > 1 && (
                   <span
-                    className="mono"
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: "6px",
-                      fontWeight: 700,
-                      background: squareRun.outcome === "COMPLETED"
-                        ? "rgba(22, 163, 74, 0.12)"
-                        : squareRun.active
-                          ? "rgba(234, 88, 12, 0.12)"
-                          : "rgba(220, 38, 38, 0.12)",
-                      color: squareRun.outcome === "COMPLETED"
-                        ? "#166534"
-                        : squareRun.active
-                          ? "#9a3412"
-                          : "#991b1b",
-                    }}
+                    className={`run-badge run-badge--${squareRun.outcome === "COMPLETED" ? "ok" : squareRun.active ? "active" : "bad"}`}
                   >
                     {squareRun.active
                       ? `Đang chạy: Vòng ${squareRun.lap}/${squareRun.totalLaps} · Chặng ${squareRun.index + 1}/${routeWaypoints.length}`
@@ -967,16 +925,8 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               </div>
             )}
             {mode === "WAREHOUSE" && selectedWarehouseRoute.isSuite ? (
-              <div
-                style={{
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "6px",
-                  width: "100%",
-                  fontSize: "12px",
-                }}
-              >
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+              <div className="run-progress">
+                <ol className="step-list">
                   {(selectedWarehouseRoute.stages || []).map((st, sIdx) => {
                     const currentPt = squareRun.active ? routeWaypoints[squareRun.index] : null;
                     const isCurrentStage = Boolean(currentPt?.stage?.startsWith(st.shortName));
@@ -986,48 +936,15 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                     );
                     const stageDone = stageEndIdx >= 0 && squareRun.index > stageEndIdx;
                     return (
-                      <span
-                        key={st.id}
-                        style={{
-                          padding: "4px 8px",
-                          borderRadius: "6px",
-                          border: isCurrentStage
-                            ? "1.5px solid #ea580c"
-                            : stageDone
-                              ? "1px solid #16a34a"
-                              : "1px solid #d1d5db",
-                          background: isCurrentStage
-                            ? "rgba(234, 88, 12, 0.14)"
-                            : stageDone
-                              ? "rgba(22, 163, 74, 0.10)"
-                              : "transparent",
-                          fontWeight: isCurrentStage ? 700 : 500,
-                        }}
-                      >
+                      <li key={st.id} className={`step ${isCurrentStage ? "step--current" : stageDone ? "step--done" : ""}`}>
                         {sIdx + 1}. {st.shortName} ×{st.reps}
-                      </span>
+                      </li>
                     );
                   })}
-                </div>
+                </ol>
                 {(squareRun.active || squareRun.outcome) && (
                   <span
-                    className="mono"
-                    style={{
-                      padding: "4px 10px",
-                      borderRadius: "6px",
-                      fontWeight: 700,
-                      alignSelf: "flex-start",
-                      background: squareRun.outcome === "COMPLETED"
-                        ? "rgba(22, 163, 74, 0.12)"
-                        : squareRun.active
-                          ? "rgba(234, 88, 12, 0.12)"
-                          : "rgba(220, 38, 38, 0.12)",
-                      color: squareRun.outcome === "COMPLETED"
-                        ? "#166534"
-                        : squareRun.active
-                          ? "#9a3412"
-                          : "#991b1b",
-                    }}
+                    className={`run-badge run-badge--${squareRun.outcome === "COMPLETED" ? "ok" : squareRun.active ? "active" : "bad"}`}
                   >
                     {squareRun.active
                       ? `Đang chạy: Chặng ${squareRun.index + 1}/${routeWaypoints.length} · ${routeWaypoints[squareRun.index]?.stage ?? ""} → ${routeWaypoints[squareRun.index]?.label ?? ""}`
@@ -1038,48 +955,23 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 )}
               </div>
             ) : (
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "8px",
-                  alignItems: "center",
-                  fontSize: "12px",
-                }}
-              >
+              <ol className="step-list">
                 {routeWaypoints.map((pt, idx) => {
                   const done = squareRun.index > idx;
                   const current = squareRun.active && squareRun.index === idx;
                   return (
-                    <span
-                      key={`${idx}-${pt.label}`}
-                      style={{
-                        padding: "4px 8px",
-                        borderRadius: "6px",
-                        border: current
-                          ? "1px solid #ea580c"
-                          : done
-                            ? "1px solid #16a34a"
-                            : "1px solid #d1d5db",
-                        background: current
-                          ? "rgba(234, 88, 12, 0.12)"
-                          : done
-                            ? "rgba(22, 163, 74, 0.10)"
-                            : "transparent",
-                        fontWeight: current ? 700 : 500,
-                      }}
-                    >
+                    <li key={`${idx}-${pt.label}`} className={`step ${current ? "step--current" : done ? "step--done" : ""}`}>
                       {idx + 1}. {pt.label} ({pt.x.toFixed(2)}, {pt.y.toFixed(2)})
-                    </span>
+                    </li>
                   );
                 })}
-              </div>
+              </ol>
             )}
           </>
         ) : (
           ["x", "y", "yaw"].map((field) => (
             <label key={field}>
-              {field.toUpperCase()}
+              {{ x: "x (m)", y: "y (m)", yaw: "Hướng (rad)" }[field]}
               <input
                 type="number"
                 step="0.1"
@@ -1098,13 +990,13 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         <button className="primary-button" type="submit" disabled={navigateDisabled}>
           {mode === "WAREHOUSE"
             ? (selectedWarehouseRoute.isLoop
-              ? `CHẠY ${repeatCount} VÒNG: ${selectedWarehouseRoute.label}`
-              : `CHẠY: ${selectedWarehouseRoute.label}`)
+              ? `Chạy ${repeatCount} vòng`
+              : selectedWarehouseRoute.isSuite ? "Chạy trọn bộ kiểm thử" : "Gửi robot đi")
             : mode === "L_SHAPE"
-              ? `CHẠY CHỮ L (${lForward || "1.0"}M → ${lRight || "0.6"}M)`
+              ? `Chạy chữ L (${lForward || "1.0"} m → ${lRight || "0.6"} m)`
               : mode === "SQUARE"
-                ? `CHẠY HÌNH VUÔNG (${squareSide || "1.0"}M)`
-                : "NAVIGATE"}
+                ? `Chạy hình vuông (${squareSide || "1.0"} m)`
+                : "Gửi robot đi"}
         </button>
         <button
           className="danger-outline-button"
@@ -1112,7 +1004,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           onClick={handleCancel}
           disabled={(!active && !squareRun.active) || busy}
         >
-          CANCEL NAVIGATION
+          Hủy điều hướng
         </button>
       </form>
 
@@ -1121,32 +1013,12 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       )}
 
       {arrivalLogs.length > 0 && liveMetrics && (
-        <div
-          style={{
-            marginTop: "12px",
-            border: "1px solid #dbeafe",
-            borderRadius: "8px",
-            padding: "10px 12px",
-            background: "#f8fafc",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "8px",
-              gap: "8px",
-              flexWrap: "wrap",
-            }}
-          >
-            <strong style={{ fontSize: "12px", letterSpacing: "0.03em", color: "#0f172a" }}>
-              PHÂN TÍCH THÔNG SỐ THỰC NGHIỆM ({liveMetrics.total} CHẶNG)
-            </strong>
+        <div className="nav-subpanel">
+          <div className="nav-subpanel-header">
+            <h3>Kết quả đợt chạy ({liveMetrics.total} chặng)</h3>
             <button
               type="button"
               className="secondary-button"
-              style={{ padding: "4px 10px", fontSize: "11px", fontWeight: 700 }}
               disabled={reportBusy || arrivalLogs.length === 0}
               onClick={() => generateBenchmarkReport(arrivalLogs, {
                 routeId: mode === "WAREHOUSE" ? selectedWarehouseRoute.id : mode,
@@ -1154,18 +1026,10 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                 outcome: squareRun.active ? "IN_PROGRESS" : (squareRun.outcome || "MANUAL_EXPORT"),
               })}
             >
-              {reportBusy ? "Đang vẽ biểu đồ..." : "Xuất log & Vẽ biểu đồ ngay"}
+              {reportBusy ? "Đang vẽ biểu đồ…" : "Xuất báo cáo"}
             </button>
           </div>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
-              gap: "8px",
-              marginBottom: "10px",
-              fontSize: "12px",
-            }}
-          >
+          <div className="metric-grid">
             {[
               { label: "Tỷ lệ đạt", value: `${liveMetrics.succeeded}/${liveMetrics.total} (${liveMetrics.successRatePct.toFixed(1)}%)`, color: liveMetrics.failed === 0 ? "#15803d" : "#b91c1c" },
               { label: "Sai số TB", value: liveMetrics.meanErrCm != null ? `${liveMetrics.meanErrCm.toFixed(2)} cm` : "-", color: "#1d4ed8" },
@@ -1175,46 +1039,38 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               { label: "TG TB / Tổng", value: liveMetrics.meanTimeS != null ? `${liveMetrics.meanTimeS.toFixed(1)}s / ${(liveMetrics.totalTimeS / 60).toFixed(1)}p` : "-", color: "#334155" },
               { label: "Recovery", value: `${liveMetrics.totalRecoveries} lần (${liveMetrics.zeroRecPct.toFixed(0)}% sạch)`, color: liveMetrics.totalRecoveries === 0 ? "#15803d" : "#c2410c" },
             ].map((card) => (
-              <div
-                key={card.label}
-                style={{
-                  background: "#ffffff",
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "6px",
-                  padding: "6px 8px",
-                }}
-              >
-                <div style={{ fontSize: "10px", color: "#64748b", textTransform: "uppercase", fontWeight: 700 }}>{card.label}</div>
-                <div className="mono" style={{ fontSize: "13px", fontWeight: 700, color: card.color, marginTop: "2px" }}>{card.value}</div>
+              <div key={card.label} className="metric-tile">
+                <span>{card.label}</span>
+                <strong style={{ color: card.color }}>{card.value}</strong>
               </div>
             ))}
           </div>
           {liveMetrics.byStation.length > 0 && (
-            <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", fontFamily: "monospace" }}>
+            <div className="table-scroll">
+              <table className="data-table data-table--compact">
                 <thead>
-                  <tr style={{ textAlign: "left", borderBottom: "1px solid #cbd5e1", color: "#475569" }}>
-                    <th style={{ padding: "3px 6px" }}>Trạm</th>
-                    <th style={{ padding: "3px 6px" }}>Số lượt</th>
-                    <th style={{ padding: "3px 6px" }}>TB (cm)</th>
-                    <th style={{ padding: "3px 6px" }}>RMSE (cm)</th>
-                    <th style={{ padding: "3px 6px" }}>Max (cm)</th>
-                    <th style={{ padding: "3px 6px" }}>TG TB</th>
-                    <th style={{ padding: "3px 6px" }}>Recovery</th>
+                  <tr>
+                    <th>Trạm</th>
+                    <th>Số lượt</th>
+                    <th>TB (cm)</th>
+                    <th>RMSE (cm)</th>
+                    <th>Max (cm)</th>
+                    <th>TG TB</th>
+                    <th>Recovery</th>
                   </tr>
                 </thead>
                 <tbody>
                   {liveMetrics.byStation.map((st) => (
-                    <tr key={st.station} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "3px 6px", fontWeight: 700 }}>{st.station}</td>
-                      <td style={{ padding: "3px 6px" }}>{st.succeeded}/{st.total}</td>
-                      <td style={{ padding: "3px 6px" }}>{st.meanErrCm != null ? st.meanErrCm.toFixed(2) : "-"}</td>
-                      <td style={{ padding: "3px 6px" }}>{st.rmseCm != null ? st.rmseCm.toFixed(2) : "-"}</td>
-                      <td style={{ padding: "3px 6px", fontWeight: 700, color: st.maxErrCm != null && st.maxErrCm > 6 ? "#b45309" : "#15803d" }}>
+                    <tr key={st.station}>
+                      <td className="cell-strong">{st.station}</td>
+                      <td>{st.succeeded}/{st.total}</td>
+                      <td>{st.meanErrCm != null ? st.meanErrCm.toFixed(2) : "-"}</td>
+                      <td>{st.rmseCm != null ? st.rmseCm.toFixed(2) : "-"}</td>
+                      <td style={{ fontWeight: 700, color: st.maxErrCm != null && st.maxErrCm > 6 ? "#b45309" : "#15803d" }}>
                         {st.maxErrCm != null ? st.maxErrCm.toFixed(1) : "-"}
                       </td>
-                      <td style={{ padding: "3px 6px" }}>{st.meanTimeS != null ? `${st.meanTimeS.toFixed(1)}s` : "-"}</td>
-                      <td style={{ padding: "3px 6px" }}>{st.recoveries}</td>
+                      <td>{st.meanTimeS != null ? `${st.meanTimeS.toFixed(1)}s` : "-"}</td>
+                      <td>{st.recoveries}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1225,29 +1081,10 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       )}
 
       {(benchmarkReport || reportBusy || reportError || savedReports.length > 0) && (
-        <div
-          style={{
-            marginTop: "12px",
-            border: "1px solid #fed7aa",
-            borderRadius: "8px",
-            padding: "10px 12px",
-            background: "#fff7ed",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: "8px",
-              flexWrap: "wrap",
-              marginBottom: "8px",
-            }}
-          >
-            <strong style={{ fontSize: "12px", letterSpacing: "0.03em", color: "#9a3412" }}>
-              BIỂU ĐỒ BÁO CÁO TỰ ĐỘNG (TỰ GỬI LOG KHI CHẠY XONG)
-            </strong>
-            <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="nav-subpanel">
+          <div className="nav-subpanel-header">
+            <h3>Báo cáo biểu đồ</h3>
+            <div className="nav-subpanel-actions">
               {savedReports.length > 1 && (
                 <select
                   aria-label="Chọn báo cáo đã lưu"
@@ -1256,7 +1093,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                     const picked = savedReports.find((r) => r.run_id === e.target.value);
                     if (picked) setBenchmarkReport(picked);
                   }}
-                  style={{ fontSize: "11px", padding: "3px 6px", borderRadius: "6px", border: "1px solid #fdba74", background: "#fff" }}
+                  
                 >
                   {savedReports.map((r) => (
                     <option key={r.run_id} value={r.run_id}>
@@ -1271,7 +1108,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                     href={getNavBenchmarkChartUrl(benchmarkReport.run_id)}
                     download={`${benchmarkReport.run_id}.png`}
                     className="secondary-button"
-                    style={{ padding: "3px 8px", fontSize: "11px", textDecoration: "none" }}
+                   
                   >
                     Tải PNG
                   </a>
@@ -1279,7 +1116,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                     href={getNavBenchmarkCsvUrl(benchmarkReport.run_id)}
                     download={`${benchmarkReport.run_id}_arrivals.csv`}
                     className="secondary-button"
-                    style={{ padding: "3px 8px", fontSize: "11px", textDecoration: "none" }}
+                   
                   >
                     Tải CSV
                   </a>
@@ -1288,7 +1125,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
             </div>
           </div>
           {reportBusy && (
-            <div style={{ fontSize: "12px", color: "#9a3412", marginBottom: "6px" }}>
+            <div className="muted-label">
               Đang tự động gửi log về backend và xuất biểu đồ Matplotlib...
             </div>
           )}
@@ -1297,7 +1134,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           )}
           {benchmarkReport && (
             <>
-              <div className="mono" style={{ fontSize: "11px", color: "#7c2d12", marginBottom: "8px", wordBreak: "break-all" }}>
+              <div className="report-meta">
                 <strong>{benchmarkReport.route_label}</strong> · {benchmarkReport.created_at} · Lưu tại: {benchmarkReport.output_dir}
               </div>
               <img
@@ -1317,33 +1154,14 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
       )}
 
       {arrivalLogs.length > 0 && (
-        <div
-          style={{
-            marginTop: "12px",
-            border: "1px solid #e5e7eb",
-            borderRadius: "8px",
-            padding: "10px 12px",
-            background: "#fafafa",
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginBottom: "8px",
-              gap: "8px",
-              flexWrap: "wrap",
-            }}
-          >
-            <strong style={{ fontSize: "12px", letterSpacing: "0.03em", color: "#111827" }}>
-              ĐỐI CHIẾU TỌA ĐỘ CÁC TRẠM ĐÃ TỚI ({arrivalLogs.length})
-            </strong>
-            <div style={{ display: "flex", gap: "6px" }}>
+        <div className="nav-subpanel">
+          <div className="nav-subpanel-header">
+            <h3>Tọa độ đã tới từng trạm ({arrivalLogs.length})</h3>
+            <div className="nav-subpanel-actions">
               <button
                 type="button"
                 className="secondary-button"
-                style={{ padding: "3px 8px", fontSize: "11px" }}
+               
                 onClick={() => {
                   const header = "Station,State,Target_X,Target_Y,Actual_X,Actual_Y,dX_cm,dY_cm,Err_cm,Time_s,Recoveries";
                   const rows = arrivalLogs.map((r) => [
@@ -1369,23 +1187,23 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
               <button
                 type="button"
                 className="secondary-button"
-                style={{ padding: "3px 8px", fontSize: "11px" }}
+               
                 onClick={() => setArrivalLogs([])}
               >
                 Xóa bảng
               </button>
             </div>
           </div>
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", fontFamily: "monospace" }}>
+          <div className="table-scroll">
+            <table className="data-table data-table--compact">
               <thead>
-                <tr style={{ textAlign: "left", borderBottom: "1px solid #d1d5db", color: "#4b5563" }}>
-                  <th style={{ padding: "4px 6px" }}>Trạm</th>
-                  <th style={{ padding: "4px 6px" }}>Mục tiêu (X, Y)</th>
-                  <th style={{ padding: "4px 6px" }}>Thực tế (X, Y)</th>
-                  <th style={{ padding: "4px 6px" }}>Lệch ΔX / ΔY</th>
-                  <th style={{ padding: "4px 6px" }}>Sai số</th>
-                  <th style={{ padding: "4px 6px" }}>TG</th>
+                <tr>
+                  <th>Trạm</th>
+                  <th>Mục tiêu (X, Y)</th>
+                  <th>Thực tế (X, Y)</th>
+                  <th>Lệch ΔX / ΔY</th>
+                  <th>Sai số</th>
+                  <th>TG</th>
                 </tr>
               </thead>
               <tbody>
@@ -1398,23 +1216,23 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                         ? "#b45309"
                         : "#b91c1c";
                   return (
-                    <tr key={`${row.id}-${idx}`} style={{ borderBottom: "1px solid #f3f4f6" }}>
-                      <td style={{ padding: "4px 6px", fontWeight: 700 }}>
+                    <tr key={`${row.id}-${idx}`}>
+                      <td className="cell-strong">
                         {idx + 1}. {row.station} {row.state === "FAILED" ? "(FAIL)" : ""}
                       </td>
-                      <td style={{ padding: "4px 6px" }}>
+                      <td>
                         {Number.isFinite(row.tx) ? `(${row.tx.toFixed(2)}, ${row.ty.toFixed(2)})` : "-"}
                       </td>
-                      <td style={{ padding: "4px 6px" }}>
+                      <td>
                         {Number.isFinite(row.ax) ? `(${row.ax.toFixed(2)}, ${row.ay.toFixed(2)})` : "-"}
                       </td>
-                      <td style={{ padding: "4px 6px" }}>
+                      <td>
                         {row.dxCm != null ? `${row.dxCm >= 0 ? "+" : ""}${row.dxCm.toFixed(1)} / ${row.dyCm >= 0 ? "+" : ""}${row.dyCm.toFixed(1)} cm` : "-"}
                       </td>
-                      <td style={{ padding: "4px 6px", fontWeight: 700, color: errColor }}>
+                      <td style={{ fontWeight: 700, color: errColor }}>
                         {row.errCm != null ? `${row.errCm.toFixed(1)} cm` : "-"}
                       </td>
-                      <td style={{ padding: "4px 6px" }}>
+                      <td>
                         {row.navSec != null ? `${row.navSec.toFixed(1)}s` : "-"}
                       </td>
                     </tr>

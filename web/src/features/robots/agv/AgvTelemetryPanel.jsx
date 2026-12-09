@@ -34,7 +34,7 @@ export default function AgvTelemetryPanel({ state, error }) {
   ];
   return <div className="robot-detail-content" aria-label="AGV telemetry">
     <section className="robot-info-section">
-      <h3>TELEMETRY ESP32-S3</h3>
+      <h3>Telemetry ESP32-S3</h3>
       <p>{connected ? 'ONLINE' : 'OFFLINE'} · Odometry là tọa độ local, không phải vị trí đã xác minh trên bản đồ ROS.</p>
       {error && <p role="alert">{error}</p>}
       <div className="robot-info-table">
@@ -68,7 +68,7 @@ export function AgvDiagnosticsPanel({ robotCode, state, error, onState }) {
 
   return <div className="robot-detail-content">
     <section className="robot-info-section">
-      <h3>CHẨN ĐOÁN AGV</h3>
+      <h3>Chẩn đoán AGV</h3>
       <div className="robot-info-table">
         <div className="robot-info-row"><span>Kết nối</span><strong>{connected ? 'ONLINE' : 'OFFLINE'}</strong></div>
         <div className="robot-info-row"><span>Thời điểm telemetry cuối</span><strong>{state?.last_seen_ts == null ? 'N/A' : new Date(state.last_seen_ts * 1000).toLocaleString()}</strong></div>
@@ -77,9 +77,9 @@ export function AgvDiagnosticsPanel({ robotCode, state, error, onState }) {
         <div className="robot-info-row"><span>Trạng thái lệnh</span><strong>{state?.command_status ?? 'N/A'}</strong></div>
         <div className="robot-info-row"><span>Lỗi kết nối</span><strong>{error || commandError || 'N/A'}</strong></div>
       </div>
-      <h3>TELEMETRY JSON</h3>
+      <h3>Telemetry JSON</h3>
       <pre className="agv-telemetry-json">{data ? JSON.stringify(data, null, 2) : 'N/A — không có telemetry mới'}</pre>
-      <h3>SƠ ĐỒ THỬ NGHIỆM A-B-C-D (ODOMETRY LOCAL)</h3>
+      <h3>Sơ đồ thử nghiệm A-B-C-D (odometry cục bộ)</h3>
       <svg viewBox="0 0 440 380" role="img" aria-label="Sơ đồ thử nghiệm AGV A B C D, không phải bản đồ ROS" className="agv-test-schematic">
         <polyline points={STATIONS.map((point) => `${svgX(point.x)},${svgY(point.y)}`).join(' ') + ' 50,40'} fill="none" stroke="#2563eb" strokeWidth="4" />
         {STATIONS.map((point) => <g key={point.id}><circle cx={svgX(point.x)} cy={svgY(point.y)} r="7" fill="#f6ba48" /><text x={svgX(point.x) + 10} y={svgY(point.y) - 10} fill="#0f172a" fontSize="16">{point.id}</text></g>)}
@@ -87,7 +87,7 @@ export function AgvDiagnosticsPanel({ robotCode, state, error, onState }) {
         {data && <g transform={`translate(${svgX(data.x)} ${svgY(data.y)}) rotate(${data.yaw})`}><circle r="9" fill="#ff873a" /><path d="M0 0 L22 0" stroke="white" strokeWidth="3" /></g>}
       </svg>
       <p>Chỉ là sơ đồ test 1.54 × 1.51 m; không xác minh vị trí kho hay đích nhiệm vụ.</p>
-      <h3>CÔNG CỤ THỬ NGHIỆM</h3>
+      <h3>Công cụ thử nghiệm</h3>
       <p>Lệnh thử nghiệm chỉ khả dụng khi backend bật thủ công. ACK không chứng minh robot đã dừng hay tới trạm.</p>
       <div className="agv-test-actions">
         {ACTIONS.map(([action, label]) => <button key={action} type="button" disabled={busy || !state?.commands_enabled || (action !== 'stop' && !allowed)} onClick={() => command(action)}>{label}</button>)}

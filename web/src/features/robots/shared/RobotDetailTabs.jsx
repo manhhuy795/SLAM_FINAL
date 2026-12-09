@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import {
   Battery,
   MapPin,
@@ -8,8 +7,6 @@ import {
 
 import UsbCameraPreview from '../agv/UsbCameraPreview';
 import AmrCameraPanel from '../amr/AmrCameraPanel';
-import NavigationPanel from '../amr/NavigationPanel';
-import WarehouseMap from '../../map/WarehouseMap';
 import { InfoCard, InfoRow } from './RobotSharedPrimitives';
 import {
   formatEstopFault,
@@ -24,8 +21,7 @@ import {
 } from './robotFormatters';
 
 
-export function RobotNavigation({ robot, task, live }) {
-  const [referencePath, setReferencePath] = useState(null);
+export function RobotNavigation({ robot, task, live, onOpenNavigation = null }) {
   const target = getCurrentTarget(task);
   const diag = live?.telemetry?.diagnostics_state === 'ONLINE' ? live.telemetry.diagnostics : null;
   const rosState = live?.rosState;
@@ -55,7 +51,7 @@ export function RobotNavigation({ robot, task, live }) {
       )}
 
       <section className="robot-info-section">
-        <h3>CHI TIẾT ĐIỀU HƯỚNG</h3>
+        <h3>Chi tiết điều hướng</h3>
 
         <div className="robot-info-table">
           <InfoRow label="E-STOP / Lỗi phần cứng" value={formatEstopFault(diag)} />
@@ -84,8 +80,14 @@ export function RobotNavigation({ robot, task, live }) {
         </div>
       </section>
 
-      {robot.robot_type === 'AMR' && <NavigationPanel onReferencePathChange={setReferencePath} />}
-      {robot.robot_type === 'AMR' && <WarehouseMap referencePath={referencePath} />}
+      {robot.robot_type === 'AMR' && onOpenNavigation && (
+        <div className="robot-nav-handoff">
+          <p>Gửi robot tới trạm, chạy bài kiểm thử Nav2 và xem báo cáo sai số ở trang riêng.</p>
+          <button type="button" className="primary-button" onClick={onOpenNavigation}>
+            Mở Điều hướng & kiểm thử
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -95,7 +97,7 @@ export function RobotCamera({ robot }) {
   return (
     <div className="robot-detail-content">
       <section className="robot-info-section">
-        <h3>CAMERA HÀNG HÓA {robot.robot_type === 'AMR' ? '— TẦNG 3 (CV VER3 + TỰ GIAO KỆ)' : ''}</h3>
+        <h3>Camera hàng hóa {robot.robot_type === 'AMR' ? '— tầng 3 (CV Ver3, tự giao kệ)' : ''}</h3>
 
         {robot.robot_type === 'LINE' ? (
           <UsbCameraPreview />
@@ -115,7 +117,7 @@ export function RobotDiagnostics({ robot, alerts, backendOnline, live }) {
   return (
     <div className="robot-detail-content">
       <section className="robot-info-section">
-        <h3>CHẨN ĐOÁN HỆ THỐNG</h3>
+        <h3>Chẩn đoán hệ thống</h3>
 
         <div className="robot-info-table">
           <InfoRow label="Kết nối robot" value={live?.online ? 'Trực tuyến' : 'Ngoại tuyến'} />

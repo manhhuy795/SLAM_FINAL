@@ -30,7 +30,7 @@ export function AgvOverview({ robot, task, state, operatorId, onNavigate }) {
         <InfoCard icon={Battery} label="Pin" value="N/A" />
       </div>
       <section className="robot-info-section">
-        <h3>THÔNG TIN ROBOT</h3>
+        <h3>Thông tin robot</h3>
         <div className="robot-info-table">
           <InfoRow label="Robot ID" value={robot.robot_code} />
           <InfoRow label="Task đang chạy" value={task?.task_code ?? 'N/A'} />
@@ -80,7 +80,7 @@ export function RobotOverview({ robot, task, alerts, live }) {
       </div>
 
       <section className="robot-info-section">
-        <h3>THÔNG TIN VẬN HÀNH</h3>
+        <h3>Thông tin vận hành</h3>
 
         <div className="robot-info-table">
           <InfoRow label="Robot ID" value={robot.robot_code} />

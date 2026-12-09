@@ -81,10 +81,10 @@
   .section-caption,
   .section-meta { display: none; }
   .section-title-group h2 { white-space: normal; }
-  .map-legend { gap: 8px; font-size: 11px; }
+  .map-legend { gap: 8px; font-size: 12px; }
   .map-panel { min-height: 320px; }
   .map-canvas { min-height: 280px; }
-  .warning-count { font-size: 11px; }
+  .warning-count { font-size: 12px; }
   .alert-card-topline,
   .alert-card-actions,
   .event-footer,

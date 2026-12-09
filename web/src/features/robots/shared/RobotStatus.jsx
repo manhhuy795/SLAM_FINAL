@@ -223,8 +223,8 @@ export default function RobotStatus({ onRobotDetails }) {
 
                     <span className="online-badge">
                       {view.online
-                        ? 'TRỰC TUYẾN'
-                        : 'NGOẠI TUYẾN'}
+                        ? 'Trực tuyến'
+                        : 'Ngoại tuyến'}
                     </span>
                   </div>
 
@@ -236,18 +236,18 @@ export default function RobotStatus({ onRobotDetails }) {
 
             <div className="robot-kpis">
               <RobotKpi
-                label="NHIỆM VỤ"
+                label="Nhiệm vụ"
                 value={view.mission}
               />
 
               <RobotKpi
-                label="ĐÍCH ĐẾN"
+                label="Đích đến"
                 value={view.target}
                 tone="orange"
               />
 
               <RobotKpi
-                label="VỊ TRÍ ĐÃ XÁC MINH"
+                label="Vị trí đã xác minh"
                 value={view.verifiedPosition}
               />
             </div>

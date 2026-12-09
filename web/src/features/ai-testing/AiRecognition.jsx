@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Camera, Download, FolderOpen, ImageUp, ScanLine, Send, Sparkles, Square } from "lucide-react";
 import { dispatchFromCv, predictCargoBatch, predictCargoClass } from "../../services/api";
 import "./ai-recognition.css";
+import PageHeader from "../../shared/ui/PageHeader";
 
 const BASE_CLASSES = ["cylinder", "rectangular_box", "triangular_prism"];
 const LOW_CONFIDENCE = 85;
@@ -181,13 +182,11 @@ export default function AiRecognition() {
   const objectCounts = result?.object_counts || {};
 
   return (
-    <section className="page-content ai-recognition">
-      <header className="ai-recognition-heading">
-        <div>
-          <h1>AI Recognition</h1>
-          <p>Nhận dạng đơn &amp; đa vật thể bằng SLAMCVRecognizer (YOLO11n + MobileNetV3-Small + Hình học OpenCV).</p>
-        </div>
-      </header>
+    <section className="page-shell ai-recognition">
+      <PageHeader
+        title="Nhận diện hàng hóa"
+        description="Kiểm tra nhận diện vật thể trên khay từ ảnh, webcam hoặc cả thư mục ảnh (YOLO11n + MobileNetV3-Small + hình học OpenCV)."
+      />
 
       <div className="ai-recognition-grid">
         <div className="panel ai-recognition-input">
@@ -414,7 +413,7 @@ export default function AiRecognition() {
       </div>
 
       <div className="panel ai-fewshot-panel">
-        <h2>Nhận diện hàng loạt cả thư mục ảnh (Batch Folder Test)</h2>
+        <h2>Nhận diện cả thư mục ảnh</h2>
         <p className="muted-label">
           Chọn 1 thư mục chứa nhiều ảnh (tối đa 100 ảnh) để test nhanh và xuất báo cáo CSV. Bấm vào từng dòng kết quả để xem khung Bounding Box.
         </p>
