@@ -19,6 +19,8 @@ SLIP_AWARE="${SLIP_AWARE:-1}"   # with USE_EKF=1: 1 = slip-aware EKF, 0 = standa
 AUTO_RELOC="${AUTO_RELOC:-0}"
 IMU_YAW_SIGN="${IMU_YAW_SIGN:-1}"
 FLIGHT_LOG="${FLIGHT_LOG:-1}"
+ENABLE_CAMERA="${ENABLE_CAMERA:-1}"
+CAMERA_PORT="${CAMERA_PORT:-8081}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -32,7 +34,7 @@ source "$ROOT_DIR/ros2_ws/install/setup.bash"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 
 # Clean up any leftover orphan ROS2/driver processes holding UART/USB ports
-pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
 sleep 1
 rm -f /dev/shm/fastrtps_* 2>/dev/null || true
 
@@ -65,7 +67,7 @@ cleanup() {
     pkill -P "$pid" 2>/dev/null || true
     kill "$pid" 2>/dev/null || true
   done
-  pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
+  pkill -f "ldlidar_ros2_node|/amr_hardware/|scan_fix\.py|flight_recorder\.py|slip_aware_odom\.py|relocalization_monitor\.py|camera_stream\.py|ekf_node|slam_toolbox_node|/nav2_|/web_bridge/" 2>/dev/null || true
   wait 2>/dev/null || true
   if [[ "$FLIGHT_LOG" == "1" && -f "$FLIGHT_FILE" ]]; then
     echo "[start_robot] Saved flight telemetry: $FLIGHT_FILE"
@@ -148,6 +150,29 @@ if [[ "$FLIGHT_LOG" == "1" ]]; then
   echo "[log] Starting 5 Hz black-box flight recorder -> $FLIGHT_FILE"
   python3 "$SCRIPT_DIR/flight_recorder.py" "$FLIGHT_FILE" &
   PIDS+=($!)
+fi
+
+if [[ "$ENABLE_CAMERA" == "1" && -f "$SCRIPT_DIR/camera_stream.py" ]]; then
+  CAM_DEV="${CAMERA_DEVICE:-}"
+  if [[ -z "$CAM_DEV" ]]; then
+    if [[ -e /dev/video0 ]]; then CAM_DEV=0
+    elif [[ -e /dev/video1 ]]; then CAM_DEV=1
+    fi
+  fi
+  if [[ -n "$CAM_DEV" ]]; then
+    CAM_W="${CAMERA_WIDTH:-1280}"
+    CAM_H="${CAMERA_HEIGHT:-720}"
+    CAM_FPS="${CAMERA_FPS:-10}"
+    CAM_ROT="${CAMERA_ROTATE:-0}"
+    if [[ -f "$SCRIPT_DIR/camera_setup.sh" ]]; then
+      bash "$SCRIPT_DIR/camera_setup.sh" "/dev/video${CAM_DEV}" || true
+    fi
+    echo "[cam] Starting Tier-3 USB webcam server (/dev/video${CAM_DEV}, ${CAM_W}x${CAM_H}@${CAM_FPS}, rot=${CAM_ROT}) on :$CAMERA_PORT..."
+    python3 "$SCRIPT_DIR/camera_stream.py" --device "$CAM_DEV" --port "$CAMERA_PORT" --width "$CAM_W" --height "$CAM_H" --fps "$CAM_FPS" --rotate "$CAM_ROT" &
+    PIDS+=($!)
+  else
+    echo "[cam] skipped (no /dev/video0 or /dev/video1)"
+  fi
 fi
 
 echo ""
