@@ -35,12 +35,14 @@ class YoloV2ClassifierAdapter:
         weights_path: Optional[str] = None,
         conf_threshold: float = 0.40,
         iou_threshold: float = 0.50,
-        roi_margin: float = 0.15,  # 15% margin from edges = center 70% tray
+        roi_margin: Optional[float] = None,
         device: Optional[str] = None,
     ):
         self.conf_threshold = conf_threshold
         self.iou_threshold = iou_threshold
-        self.roi_margin = roi_margin
+        if roi_margin is None:
+            roi_margin = float(os.getenv("YOLO_V2_ROI_MARGIN", "0.0"))
+        self.roi_margin = max(0.0, min(0.45, float(roi_margin)))
         
         # Đường dẫn trọng số mặc định: YOLO11n V2 Hybrid (nội bộ trong repo)
         if weights_path is None:
