@@ -71,3 +71,13 @@ test("station draft validation", () => {
   assert.equal(validateStationDraft({ name: "A", x: "a", y: Infinity, yaw: 0 }).length, 2);
   assert.equal(validateStationDraft({ name: "A", x: 0, y: 0, yaw: 0, cargo_class: "sphere" }).length, 1);
 });
+
+test("describeMatch flags a poor LiDAR fit", async () => {
+  const { describeMatch } = await import("./realMapStations.js");
+  assert.equal(describeMatch(null), null);
+  assert.equal(describeMatch({ match_ratio: null }), null);
+  assert.deepEqual(describeMatch({ match_ratio: 0.82, match_threshold: 0.45 }).ok, true);
+  const bad = describeMatch({ match_ratio: 0.2 });
+  assert.equal(bad.ok, false);
+  assert.match(bad.text, /20%.*đặt lại 2D Pose/);
+});

@@ -32,6 +32,12 @@ SLAM_MODES = ("mapping", "localization")
 MAP_COMMANDS = ("SAVE_SLAM_MAP", "LOAD_SLAM_MAP", "SET_INITIAL_POSE")
 LOCALIZE_AT_POSE = 3  # slam_toolbox/srv/DeserializePoseGraph.Request.LOCALIZE_AT_POSE
 
+# Scan-to-map match after SET_INITIAL_POSE / LOAD_SLAM_MAP: same metric and defaults as
+# pi_bringup/relocalization_monitor.py (endpoint within match_tol_m of an occupied cell).
+MATCH_TOL_M = 0.06
+MIN_MATCH_RATIO = 0.45
+MATCH_MIN_POINTS = 30
+
 STILL_LINEAR_MPS = 0.01
 STILL_ANGULAR_RADPS = 0.05
 ODOM_MAX_AGE_S = 1.0
@@ -189,10 +195,73 @@ def pose_close(pose, target, xy_tol=0.5, yaw_tol=0.8):
     return math.hypot(pose[0] - target[0], pose[1] - target[1]) <= xy_tol and abs(dyaw) <= yaw_tol
 
 
+def project_scan(ranges, angle_min, angle_increment, range_min, range_max, pose, max_range=5.0):
+    """LaserScan endpoints in the map frame for laser pose (x, y, yaw)."""
+    x0, y0, yaw0 = (float(v) for v in pose)
+    r_min = max(0.16, float(range_min or 0.0))
+    r_max = min(float(max_range), float(range_max or max_range))
+    points = []
+    for index, raw in enumerate(ranges):
+        r = float(raw)
+        if not math.isfinite(r) or r < r_min or r > r_max:
+            continue
+        angle = yaw0 + float(angle_min) + index * float(angle_increment)
+        points.append((x0 + r * math.cos(angle), y0 + r * math.sin(angle)))
+    return points
+
+
+def scan_match_ratio(grid, points, tol_m=MATCH_TOL_M, occ_thresh=65, min_points=MATCH_MIN_POINTS):
+    """Share of scan endpoints within tol_m of an occupied /map cell (None if not measurable).
+
+    Points outside the grid count as misses, like relocalization_monitor.match_ratio.
+    """
+    if not grid or len(points) < min_points:
+        return None
+    width, height = int(grid["width"]), int(grid["height"])
+    resolution = float(grid["resolution"])
+    data = grid["data"]
+    if width <= 0 or height <= 0 or resolution <= 0 or len(data) != width * height:
+        return None
+    origin = grid.get("origin") or {}
+    ox, oy, oyaw = (float(origin.get(k, 0.0)) for k in ("x", "y", "yaw"))
+    cos_o, sin_o = math.cos(oyaw), math.sin(oyaw)
+    tol = max(1, int(round(tol_m / resolution)))
+    hits = 0
+    for x, y in points:
+        dx, dy = x - ox, y - oy
+        col = int(math.floor((cos_o * dx + sin_o * dy) / resolution))
+        row = int(math.floor((-sin_o * dx + cos_o * dy) / resolution))
+        hit = False
+        for rr in range(max(0, row - tol), min(height, row + tol + 1)):
+            base = rr * width
+            for cc in range(max(0, col - tol), min(width, col + tol + 1)):
+                if data[base + cc] >= occ_thresh:
+                    hit = True
+                    break
+            if hit:
+                break
+        hits += hit
+    return hits / len(points)
+
+
+def match_verdict(ratio, threshold=MIN_MATCH_RATIO):
+    """(state, note) for a measured scan-to-map match ratio."""
+    if ratio is None:
+        return "WARNING", "scan-to-map match could not be measured (no fresh scan/map/TF)"
+    if ratio < threshold:
+        return "WARNING", ("LiDAR does not fit the map walls (match %.0f%% < %.0f%%): "
+                           "set the 2D pose again" % (ratio * 100, threshold * 100))
+    return "SUCCEEDED", "LiDAR fits the map walls (match %.0f%%)" % (ratio * 100)
+
+
 class RealMapManager:
     """Polls /api/ros/real-maps/command off the executor and runs one command at a time."""
 
     LIST_REFRESH_S = 3.0
+    # slam_toolbox applies its scan-matching correction on the first scan after /initialpose.
+    MATCH_SETTLE_S = 0.8
+    MATCH_SAMPLES = 3
+    MATCH_TIMEOUT_S = 3.0
 
     def __init__(self, node, maps_dir, active_map_name, slam_mode):
         from geometry_msgs.msg import PoseWithCovarianceStamped
@@ -309,6 +378,28 @@ class RealMapManager:
         pose = self.node._lookup_pose()
         return None if pose is None else (pose["x"], pose["y"], pose["yaw"])
 
+    def _measure_match(self):
+        """Mean scan-to-map match over a few fresh scans (robot is stationary here)."""
+        time.sleep(self.MATCH_SETTLE_S)
+        after = time.monotonic()
+        deadline = after + self.MATCH_TIMEOUT_S
+        ratios, seen = [], None
+        while time.monotonic() < deadline and len(ratios) < self.MATCH_SAMPLES:
+            scan = getattr(self.node, "_latest_scan_msg", None)
+            received = getattr(self.node, "_last_scan_msg_monotonic", None)
+            if scan is not None and scan is not seen and received is not None and received >= after:
+                seen = scan
+                frame = getattr(scan.header, "frame_id", "") or self.node.robot_base_frame
+                laser = self.node._lookup_frame_pose(frame)
+                if laser is not None:
+                    ratio = scan_match_ratio(self.node._latest_map, project_scan(
+                        scan.ranges, scan.angle_min, scan.angle_increment,
+                        scan.range_min, scan.range_max, laser))
+                    if ratio is not None:
+                        ratios.append(ratio)
+            time.sleep(0.1)
+        return sum(ratios) / len(ratios) if ratios else None
+
     # ---- SAVE_SLAM_MAP ----
     def _save(self, command):
         name = validate_map_name(command.get("map_name"))
@@ -395,7 +486,11 @@ class RealMapManager:
         details = {"initial_pose": dict(zip(("x", "y", "yaw"), pose)),
                    "map_republished": map_ok, "pose_near_initial": tf_ok}
         if map_ok and tf_ok:
-            return "SUCCEEDED", "Loaded %s; localizing at (%.2f, %.2f, %.2f)" % (name, *pose), details
+            ratio = self._measure_match()
+            details.update(match_ratio=None if ratio is None else round(ratio, 3),
+                           match_threshold=MIN_MATCH_RATIO)
+            state, note = match_verdict(ratio)
+            return state, "Loaded %s at (%.2f, %.2f, %.2f); %s" % (name, *pose, note), details
         return ("WARNING", "deserialize_map returned but the new map/pose was not confirmed in 15 s; "
                 "check the slam_toolbox log and set the initial pose", details)
 
@@ -419,8 +514,14 @@ class RealMapManager:
         deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             if pose_close(self._current_pose(), pose):
-                return "SUCCEEDED", "Initial pose (%.2f, %.2f, %.2f) accepted" % pose, {
-                    "initial_pose": dict(zip(("x", "y", "yaw"), pose))}
+                # Accepted only means slam_toolbox took the pose; whether it is the TRUE pose
+                # shows in how well the LiDAR endpoints land on the map walls.
+                ratio = self._measure_match()
+                state, note = match_verdict(ratio)
+                return state, "Initial pose (%.2f, %.2f, %.2f) accepted; %s" % (*pose, note), {
+                    "initial_pose": dict(zip(("x", "y", "yaw"), pose)),
+                    "match_ratio": None if ratio is None else round(ratio, 3),
+                    "match_threshold": MIN_MATCH_RATIO}
             time.sleep(0.2)
         return "WARNING", "Published /initialpose but map->base_link did not move near it in 6 s", {
             "initial_pose": dict(zip(("x", "y", "yaw"), pose))}

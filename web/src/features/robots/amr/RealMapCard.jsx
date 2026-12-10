@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { deleteMapStation, loadRealMap, saveRealMap } from "../../../services/api";
-import { MAP_NAME_PATTERN, degToRad } from "../../map/realMapStations";
+import { MAP_NAME_PATTERN, degToRad, describeMatch } from "../../map/realMapStations";
 
 const STATE_TONE = { SUCCEEDED: "ok", WARNING: "active", FAILED: "bad", EXPIRED: "bad", PENDING: "active", RUNNING: "active" };
 
@@ -130,6 +130,13 @@ export default function RealMapCard({ realMaps, disabled }) {
                 {lastCommand.command} #{lastCommand.id}: {lastCommand.state}
               </span>
               {lastCommand.message && <span>{lastCommand.message}</span>}
+            </div>
+          )}
+          {describeMatch(lastCommand?.details) && (
+            <div className="run-row" style={{ fontSize: 12 }}>
+              <span className={`run-badge run-badge--${describeMatch(lastCommand.details).ok ? "ok" : "bad"}`}>
+                {describeMatch(lastCommand.details).text}
+              </span>
             </div>
           )}
           {message && <p style={{ fontSize: 12, margin: "4px 0" }}>{message}</p>}

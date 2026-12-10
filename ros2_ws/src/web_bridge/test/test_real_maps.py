@@ -8,6 +8,10 @@ import pytest
 
 from web_bridge.real_maps import (
     LOCALIZE_AT_POSE,
+    MIN_MATCH_RATIO,
+    match_verdict,
+    project_scan,
+    scan_match_ratio,
     RealMapManager,
     default_maps_dir,
     map_yaml_text,
@@ -128,6 +132,65 @@ def test_motion_block_reason():
     assert "moving" in motion_block_reason(False, False, {"linear_mps": 0, "angular_radps": 0.3}, 0.1)
 
 
+# ---- scan-to-map match (same metric as relocalization_monitor) ----
+
+RES = 0.05
+
+
+def _wall_grid():
+    """3 x 3 m grid, origin (-1.5, -1.5); occupied wall column at x in [0.5, 0.55)."""
+    width = height = 60
+    data = [0] * (width * height)
+    for row in range(height):
+        data[row * width + 40] = 100
+    return {"width": width, "height": height, "resolution": RES, "frame_id": "map",
+            "origin": {"x": -1.5, "y": -1.5, "yaw": 0.0}, "data": data}
+
+
+def _wall_scan():
+    """61 beams from a laser at (0, 0, 0) ending on x = 0.525 (the wall cell centre)."""
+    angles = [-0.6 + 0.02 * i for i in range(61)]
+    return SimpleNamespace(header=SimpleNamespace(frame_id="laser"), angle_min=-0.6,
+                           angle_increment=0.02, range_min=0.1, range_max=8.0,
+                           ranges=[0.525 / math.cos(a) for a in angles])
+
+
+def _ratio_at(pose, grid=None):
+    scan = _wall_scan()
+    points = project_scan(scan.ranges, scan.angle_min, scan.angle_increment,
+                          scan.range_min, scan.range_max, pose)
+    return scan_match_ratio(grid or _wall_grid(), points)
+
+
+def test_match_ratio_true_pose_fits_and_offset_pose_does_not():
+    assert _ratio_at((0.0, 0.0, 0.0)) == 1.0
+    assert _ratio_at((0.03, 0.0, 0.0)) == 1.0          # within 0.06 m tolerance
+    assert _ratio_at((0.30, 0.0, 0.0)) == 0.0          # 30 cm off: dots float past the wall
+    # A single straight wall only partly constrains heading: 20 deg off still lands ~62%
+    # of the beams near it, a 90 deg error lands none.
+    assert _ratio_at((0.0, 0.0, 0.35)) < 0.7
+    assert _ratio_at((0.0, 0.0, math.pi / 2)) == 0.0
+
+
+def test_match_ratio_edge_cases():
+    grid = _wall_grid()
+    assert scan_match_ratio(grid, [(0.52, 0.0)] * 10) is None       # too few points
+    assert scan_match_ratio(None, [(0.52, 0.0)] * 40) is None
+    assert scan_match_ratio(grid, [(9.0, 9.0)] * 40) == 0.0         # outside the grid = miss
+    assert project_scan([float("nan"), float("inf"), 0.05, 1.0], 0.0, 0.1, 0.1, 8.0, (0, 0, 0)) == [
+        (pytest.approx(1.0 * math.cos(0.3)), pytest.approx(1.0 * math.sin(0.3)))]
+    # Rotated grid origin: rotate the same wall/scan 90 degrees about the map origin.
+    rotated = {**grid, "origin": {"x": 1.5, "y": -1.5, "yaw": math.pi / 2}}
+    assert _ratio_at((0.0, 0.0, math.pi / 2), rotated) == 1.0
+
+
+def test_match_verdict():
+    assert match_verdict(0.9)[0] == "SUCCEEDED"
+    state, note = match_verdict(0.2)
+    assert state == "WARNING" and "20%" in note and "2D pose again" in note
+    assert match_verdict(None)[0] == "WARNING"
+
+
 # ---- manager command handling with fake ROS objects (no rclpy needed) ----
 
 class _Future:
@@ -173,12 +236,24 @@ class _Node:
         self._navigation_command = None
         self._latest_odom = {"linear_mps": 0.0, "angular_radps": 0.0}
         self._last_odom = time.monotonic()
-        self._latest_map = {"width": 2, "height": 1, "resolution": 0.05, "frame_id": "map",
-                            "origin": {"x": 0.0, "y": 0.0, "yaw": 0.0}, "data": [0, 100]}
+        self._latest_map = _wall_grid()
+        self.robot_base_frame = "base_link"
+        self.laser_pose = (0.0, 0.0, 0.0)  # TF map->laser that makes the scan fit the wall
         self._latest_map_hash = "h0"
         self._last_map_received = time.monotonic()
         self.pose = None
         self.posted = []
+
+    @property
+    def _latest_scan_msg(self):
+        return _wall_scan()  # a fresh message object on every read
+
+    @property
+    def _last_scan_msg_monotonic(self):
+        return time.monotonic()
+
+    def _lookup_frame_pose(self, frame, stamp=None):
+        return self.laser_pose
 
     def _lookup_pose(self):
         return None if self.pose is None else dict(zip(("x", "y", "yaw"), self.pose))
@@ -220,6 +295,7 @@ def _manager(tmp_path, mode, node=None):
     manager.active_map_name = "warehouse_arena"
     manager.busy = None
     manager.last_result = None
+    manager.MATCH_SETTLE_S = 0.0
     manager._maps, manager._maps_time = [], 0.0
     import threading
     manager._lock = threading.Lock()
@@ -301,6 +377,7 @@ def test_load_requires_localization_and_uses_localize_at_pose(tmp_path):
     assert request.filename == str((tmp_path / "corridor_rooms").resolve())
     assert (request.initial_pose.x, request.initial_pose.y, request.initial_pose.theta) == (0.5, 0.2, 1.0)
     assert manager.active_map_name == "corridor_rooms"
+    assert manager.last_result["details"]["match_ratio"] == 1.0
 
     manager._execute({"id": 3, "command": "LOAD_SLAM_MAP", "map_name": "missing"})
     assert "no .posegraph" in manager.last_result["message"]
@@ -323,10 +400,19 @@ def test_set_initial_pose_publishes_map_frame_pose(tmp_path):
     manager._execute({"id": 4, "command": "SET_INITIAL_POSE",
                       "initial_pose": {"x": 1.0, "y": -0.5, "yaw": 1.5}})
     assert manager.last_result["state"] == "SUCCEEDED", manager.last_result
+    assert manager.last_result["details"]["match_ratio"] == 1.0
     msg = manager.pose_pub.messages[0]
     assert msg.header.frame_id == "map"
     assert msg.pose.pose.position.x == 1.0
     assert math.isclose(2 * math.atan2(msg.pose.pose.orientation.z, msg.pose.pose.orientation.w), 1.5)
+
+    # Pose accepted by slam_toolbox but wrong: the LiDAR no longer fits the walls.
+    node.laser_pose = (0.3, 0.0, 0.0)
+    manager._execute({"id": 7, "command": "SET_INITIAL_POSE",
+                      "initial_pose": {"x": 1.0, "y": -0.5, "yaw": 1.5}})
+    assert manager.last_result["state"] == "WARNING", manager.last_result
+    assert manager.last_result["details"]["match_ratio"] == 0.0
+    assert "2D pose again" in manager.last_result["message"]
 
     mapping = _manager(tmp_path, "mapping")
     mapping._execute({"id": 5, "command": "SET_INITIAL_POSE",

@@ -154,3 +154,18 @@ export function validateStationDraft(draft) {
   if (draft?.cargo_class && !CARGO_CLASSES.includes(draft.cargo_class)) errors.push("Loại hàng CV không hợp lệ.");
   return errors;
 }
+
+// Vietnamese one-liner for the scan-to-map match reported by SET_INITIAL_POSE / LOAD_SLAM_MAP.
+export function describeMatch(details) {
+  const ratio = Number(details?.match_ratio);
+  if (details?.match_ratio == null || !Number.isFinite(ratio)) return null;
+  const threshold = Number.isFinite(Number(details.match_threshold)) ? Number(details.match_threshold) : 0.45;
+  const ok = ratio >= threshold;
+  const pct = Math.round(ratio * 100);
+  return {
+    ok,
+    text: ok
+      ? `Độ khớp LiDAR–tường ${pct}% (ngưỡng ${Math.round(threshold * 100)}%) — vị trí đúng.`
+      : `Độ khớp LiDAR–tường chỉ ${pct}% (< ${Math.round(threshold * 100)}%) — chấm đỏ lệch tường, hãy đặt lại 2D Pose.`,
+  };
+}

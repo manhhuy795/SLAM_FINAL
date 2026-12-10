@@ -378,7 +378,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
       )}
       {realMapTools && (
         <RealMapDraftPanel mode={mapInteraction.mode} draft={mapInteraction.draft} setDraft={mapInteraction.setDraft}
-          activeMapName={realMaps.activeMapName} slamMode={realMaps.slamMode} onDone={realMaps.refresh} />
+          activeMapName={realMaps.activeMapName} slamMode={realMaps.slamMode} onDone={realMaps.refresh}
+          lastCommand={realMaps.lastCommand} />
       )}
       {mapMode==='saved' && savedMap && <div style={{padding:10,background:'var(--surface)',color:'var(--text-primary)',border:'1px solid var(--border)',borderRadius:8,marginBottom:10}}>
         <strong>Hai robot · Một bản đồ WRMS</strong>

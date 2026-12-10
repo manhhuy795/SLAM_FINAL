@@ -5,6 +5,7 @@ import {
   CARGO_CLASSES,
   STATION_ROLES,
   degToRad,
+  describeMatch,
   dragYaw,
   radToDeg,
   validateStationDraft,
@@ -72,12 +73,21 @@ const fieldStyle = { display: 'flex', flexDirection: 'column', gap: 2, fontSize:
 const inputStyle = { width: 96 };
 const shown = (value, digits) => (Number.isFinite(value) ? Number(value.toFixed(digits)) : '');
 
-export function RealMapDraftPanel({ mode, draft, setDraft, activeMapName, slamMode, onDone }) {
+export function RealMapDraftPanel({ mode, draft, setDraft, activeMapName, slamMode, onDone, lastCommand = null }) {
   const [form, setForm] = useState({ name: '', label: '', role: 'SHELF', cargo_class: '' });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
 
   if (mode === 'view') return null;
+  // Result of the 2D pose just sent: the LiDAR-to-wall fit measured on the Pi.
+  const poseResult = mode === 'pose' && lastCommand?.command === 'SET_INITIAL_POSE' ? lastCommand : null;
+  const fit = describeMatch(poseResult?.details);
+  const poseFeedback = poseResult && (
+    <div style={{ marginTop: 4, fontWeight: 600, color: fit ? (fit.ok ? '#16a34a' : '#dc2626') : undefined }}>
+      SET_INITIAL_POSE #{poseResult.id}: {poseResult.state}
+      {fit ? ` · ${fit.text}` : poseResult.message ? ` · ${poseResult.message}` : ''}
+    </div>
+  );
   if (!draft) {
     return (
       <div className="map-interaction-hint" style={{ fontSize: 12, margin: '6px 0' }}>
@@ -85,6 +95,7 @@ export function RealMapDraftPanel({ mode, draft, setDraft, activeMapName, slamMo
           ? 'Bấm vào vị trí thật của robot trên bản đồ, giữ chuột và kéo theo hướng mũi xe, rồi bấm Xác nhận.'
           : `Bấm lên bản đồ để đặt trạm mới cho map ${activeMapName || '—'} (kéo chuột để chọn hướng).`}
         {message && <div style={{ marginTop: 4 }}>{message}</div>}
+        {poseFeedback}
       </div>
     );
   }
