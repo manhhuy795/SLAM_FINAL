@@ -100,6 +100,78 @@ function drawArenaOverlay(context, map, width, height, arena) {
   context.restore();
 }
 
+const STATION_COLORS = { HOME: "#22c55e", SHELF: "#f59e0b", WAYPOINT: "#3b82f6", CHARGING: "#a855f7" };
+
+// Per-map stations of the real robot: role-coloured dot, heading tick and name.
+export function drawStations(context, map, width, height, stations) {
+  if (!Array.isArray(stations) || stations.length === 0) return;
+  context.save();
+  const unit = Math.max(1, Math.min(width, height) / 180);
+  const nodeR = Math.max(1.8, Math.min(width, height) / 95);
+  const fontSize = Math.max(5, Math.round(Math.min(width, height) / 30));
+  context.font = `bold ${fontSize}px monospace`;
+  context.textBaseline = "bottom";
+  for (const station of stations) {
+    const x = Number(station.x);
+    const y = Number(station.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const p = worldToCanvas(map, x, y, width, height);
+    const color = STATION_COLORS[station.role] || "#38bdf8";
+    const yaw = Number(station.yaw);
+    if (Number.isFinite(yaw)) {
+      context.strokeStyle = color;
+      context.lineWidth = Math.max(0.8, unit * 0.8);
+      context.beginPath();
+      context.moveTo(p.x, p.y);
+      context.lineTo(p.x + Math.cos(yaw) * nodeR * 2.6, p.y - Math.sin(yaw) * nodeR * 2.6);
+      context.stroke();
+    }
+    context.fillStyle = color;
+    context.strokeStyle = "#0f172a";
+    context.lineWidth = Math.max(0.7, unit * 0.6);
+    context.beginPath();
+    context.arc(p.x, p.y, nodeR, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+    context.fillStyle = "#e0f2fe";
+    context.fillText(String(station.name || ""), p.x + nodeR + 1.5, p.y - 1);
+  }
+  context.restore();
+}
+
+// Draft from the map interaction modes: {kind: "pose" | "station", x, y, yaw}.
+export function drawDraft(context, map, width, height, draft) {
+  if (!draft || !Number.isFinite(draft.x) || !Number.isFinite(draft.y)) return;
+  const p = worldToCanvas(map, draft.x, draft.y, width, height);
+  const scale = Math.max(8, Math.min(width, height) * 0.05);
+  const color = draft.kind === "pose" ? "#f472b6" : "#22d3ee";
+  context.save();
+  context.strokeStyle = color;
+  context.fillStyle = color;
+  context.lineWidth = Math.max(1, Math.min(width, height) / 160);
+  context.setLineDash(draft.kind === "pose" ? [] : [scale / 4, scale / 6]);
+  context.beginPath();
+  context.arc(p.x, p.y, scale * 0.3, 0, Math.PI * 2);
+  context.stroke();
+  context.setLineDash([]);
+  const yaw = Number(draft.yaw);
+  if (Number.isFinite(yaw)) {
+    const tip = { x: p.x + Math.cos(yaw) * scale, y: p.y - Math.sin(yaw) * scale };
+    context.beginPath();
+    context.moveTo(p.x, p.y);
+    context.lineTo(tip.x, tip.y);
+    context.stroke();
+    const head = scale * 0.3;
+    context.beginPath();
+    context.moveTo(tip.x, tip.y);
+    context.lineTo(tip.x - Math.cos(yaw - 0.5) * head, tip.y + Math.sin(yaw - 0.5) * head);
+    context.lineTo(tip.x - Math.cos(yaw + 0.5) * head, tip.y + Math.sin(yaw + 0.5) * head);
+    context.closePath();
+    context.fill();
+  }
+  context.restore();
+}
+
 export function drawAmrMapLayer(
   context,
   map,
@@ -111,12 +183,16 @@ export function drawAmrMapLayer(
   referencePath = null,
   arenaOverlay = null,
   scanPoints = null,
+  stations = null,
+  draft = null,
 ) {
   const width = Number(map.width);
   const height = Number(map.height);
   if (arenaOverlay) {
     drawArenaOverlay(context, map, width, height, arenaOverlay);
   }
+  drawStations(context, map, width, height, stations);
+  drawDraft(context, map, width, height, draft);
   if (
     scanPoints
     && (!scanPoints.frame_id || scanPoints.frame_id === map.frame_id)

@@ -25,6 +25,9 @@ import SavedMapNavigation from '../robots/amr/SavedMapNavigation';
 import { mapView } from './savedMap';
 import { getVisibleSlamStatus, receiveRosStatus } from '../robots/amr/rosStatus';
 import FallbackWarehouseMap from './layers/FallbackWarehouseMap';
+import useRealMaps from './useRealMaps';
+import { isArenaMap } from './realMapStations';
+import { RealMapDraftPanel, RealMapModeToggle, useRealMapInteraction } from './RealMapInteraction';
 
 
 export default function WarehouseMap({ referencePath = null } = {}) {
@@ -46,7 +49,10 @@ export default function WarehouseMap({ referencePath = null } = {}) {
   const [scanReceivedAt, setScanReceivedAt] = useState(0);
   const [showLidarScan, setShowLidarScan] = useState(true);
   const [poseTrail, setPoseTrail] = useState([]);
-  const [showArenaOverlay, setShowArenaOverlay] = useState(true);
+  // null = automatic: arena frame only on warehouse_arena; the toggle sets it explicitly.
+  const [showArenaOverlay, setShowArenaOverlay] = useState(null);
+  const realMaps = useRealMaps();
+  const mapInteraction = useRealMapInteraction();
   const [slamStatus, setSlamStatus] = useState(null);
   const [navigationStatus, setNavigationStatus] = useState(null);
   const [navigationPath, setNavigationPath] = useState(null);
@@ -273,6 +279,12 @@ export default function WarehouseMap({ referencePath = null } = {}) {
     && mapSession?.localization_valid && Date.now()-mapSession.received_at<5000;
   const savedGoal = savedRosVisible && navigationStatus?.goal?.map_context?.map_id===savedMap.id
     ? navigationStatus.goal : null;
+  const arenaVisible = showArenaOverlay ?? isArenaMap(realMaps.activeMapName);
+  const realMapTools = mapMode === 'live' && Boolean(view.map) && realMaps.supported;
+  // Built-in arena stations are already drawn by the arena overlay.
+  const mapStations = realMaps.activeMapName
+    ? realMaps.stations.filter((station) => !(arenaVisible && station.builtin))
+    : null;
   const mapTitle = mapMode === 'saved' ? 'Bản đồ đã lưu' : slamMap
     ? 'Bản đồ SLAM trực tiếp'
     : 'Sơ đồ kho thử nghiệm';
@@ -328,7 +340,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
               <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
             )}
             <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
-            {showArenaOverlay && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
+            {arenaVisible && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
+            {realMaps.activeMapName && <li>Map <strong>{realMaps.activeMapName}</strong> · {realMaps.stations.length} trạm · {(realMaps.slamMode || '—').toUpperCase()}</li>}
             {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
           </ul>
         ) : <span />}
@@ -338,7 +351,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
               <button type="button" className="toggle-button" aria-pressed={showLidarScan} onClick={() => setShowLidarScan((v) => !v)}>
                 Tia LiDAR
               </button>
-              <button type="button" className="toggle-button" aria-pressed={showArenaOverlay} onClick={() => setShowArenaOverlay((v) => !v)}>
+              <button type="button" className="toggle-button" aria-pressed={arenaVisible} onClick={() => setShowArenaOverlay(!arenaVisible)}>
                 Sa bàn
               </button>
             </>
@@ -357,6 +370,16 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           )}
         </div>
       </div>
+      {realMapTools && (
+        <div className="map-toolbar real-map-toolbar">
+          <span style={{ fontSize: 12 }}>Tương tác bản đồ:</span>
+          <RealMapModeToggle mode={mapInteraction.mode} onChange={mapInteraction.setMode} disabled={!realMaps.activeMapName} />
+        </div>
+      )}
+      {realMapTools && (
+        <RealMapDraftPanel mode={mapInteraction.mode} draft={mapInteraction.draft} setDraft={mapInteraction.setDraft}
+          activeMapName={realMaps.activeMapName} slamMode={realMaps.slamMode} onDone={realMaps.refresh} />
+      )}
       {mapMode==='saved' && savedMap && <div style={{padding:10,background:'var(--surface)',color:'var(--text-primary)',border:'1px solid var(--border)',borderRadius:8,marginBottom:10}}>
         <strong>Hai robot · Một bản đồ WRMS</strong>
         <p style={{fontSize:12,margin:'5px 0'}}>Căn chỉnh ba mốc AGV A, B, D bằng tọa độ mét của bản đồ đang chọn. Chỉ dùng sau khi đo thực tế; không tự kéo giãn 1.54 × 1.51 m.</p>
@@ -390,7 +413,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
       ) : mapMode === 'saved' && view.map ? (
         <MapEditor key={view.map.id} agvPose={agvSharedPose} pose={savedRosVisible ? slamPose : null} goal={savedGoal} path={savedGoal ? navigationPath : null} sourceBusy={mapSourceBusy} map={view.map} onEditingChange={setEditingMap} />
       ) : view.map ? (
-        <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={showArenaOverlay ? WAREHOUSE_ARENA_OVERLAY : null} scanPoints={showLidarScan ? activeScanPoints : null} />
+        <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={arenaVisible ? WAREHOUSE_ARENA_OVERLAY : null} scanPoints={showLidarScan ? activeScanPoints : null}
+          stations={mapStations} draft={realMapTools ? mapInteraction.draft : null} interaction={realMapTools ? mapInteraction.interaction : null} />
       ) : (
       <FallbackWarehouseMap locations={locations} robots={robots} tasks={tasks} />
       )}

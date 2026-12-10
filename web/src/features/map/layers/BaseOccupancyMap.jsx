@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { drawAmrMapLayer } from './AmrMapLayer';
+import { clientToWorld } from '../transforms/slamMap';
 
 function occupancyColor(value) {
   if (value < 0) {
@@ -14,7 +15,7 @@ function occupancyColor(value) {
 }
 
 
-export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints }) {
+export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations = null, draft = null, interaction = null }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -47,10 +48,28 @@ export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail
     context.imageSmoothingEnabled = false;
     context.putImageData(image, 0, 0);
 
-    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints);
+    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations, draft);
 
     return undefined;
-  }, [map, pose, goal, path, trail, referencePath, arenaOverlay, scanPoints]);
+  }, [map, pose, goal, path, trail, referencePath, arenaOverlay, scanPoints, stations, draft]);
 
-  return <canvas ref={canvasRef} role="img" aria-label="SLAM occupancy grid and robot pose" />;
+  // Optional click/drag in map-frame metres (handles the object-fit letterbox).
+  const pointer = (handler) => (handler ? (event) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !map) return;
+    const world = clientToWorld(map, canvas.getBoundingClientRect(), event.clientX, event.clientY);
+    if (world) handler(world, event);
+  } : undefined);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      role="img"
+      aria-label="SLAM occupancy grid and robot pose"
+      style={interaction ? { cursor: interaction.cursor || 'crosshair', touchAction: 'none' } : undefined}
+      onPointerDown={pointer(interaction?.onDown)}
+      onPointerMove={pointer(interaction?.onMove)}
+      onPointerUp={pointer(interaction?.onUp)}
+    />
+  );
 }

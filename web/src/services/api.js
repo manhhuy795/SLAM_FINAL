@@ -401,3 +401,32 @@ export const sendFleetAgvCommand = (data) => request("/fleet/agv/command", {
 export const triggerFleetEstop = () => request("/fleet/estop", {
   method: "POST",
 });
+
+// Real robot (Pi slam_toolbox) saved maps + per-map stations.
+const realMapPath = (mapName) => `/ros/real-maps/${encodeURIComponent(mapName)}/stations`;
+export const getRealMaps = () => request("/ros/real-maps");
+export const saveRealMap = (mapName, overwrite = false) => request("/ros/real-maps/save", {
+  method: "POST",
+  body: JSON.stringify({ map_name: mapName, overwrite }),
+});
+export const loadRealMap = (mapName, initialPose = null) => request("/ros/real-maps/load", {
+  method: "POST",
+  body: JSON.stringify({ map_name: mapName, ...(initialPose ? { initial_pose: initialPose } : {}) }),
+});
+export const setRealInitialPose = (pose) => request("/ros/real-maps/initial-pose", {
+  method: "POST",
+  body: JSON.stringify(pose),
+});
+export const getMapStations = (mapName) => request(realMapPath(mapName));
+export const createMapStation = (mapName, station) => request(realMapPath(mapName), {
+  method: "POST",
+  body: JSON.stringify(station),
+});
+export const updateMapStation = (mapName, stationId, station) => request(
+  `${realMapPath(mapName)}/${encodeURIComponent(stationId)}`,
+  { method: "PUT", body: JSON.stringify(station) },
+);
+export const deleteMapStation = (mapName, stationId) => request(
+  `${realMapPath(mapName)}/${encodeURIComponent(stationId)}`,
+  { method: "DELETE" },
+);

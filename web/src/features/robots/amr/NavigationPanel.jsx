@@ -19,6 +19,9 @@ import {
 } from "../../../services/realtime";
 import { isWorldPointInMap } from "../../map/transforms/slamMap";
 import { formatIsoHcm, measureArrival, measurementPayload } from "./arrivalMeasurement";
+import useRealMaps from "../../map/useRealMaps";
+import { buildStationRoutes, isArenaMap } from "../../map/realMapStations";
+import RealMapCard from "./RealMapCard";
 
 
 const ACTIVE_STATES = new Set(["SENDING", "NAVIGATING"]);
@@ -234,9 +237,22 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   const parsedLRight = parseCoordinate(lRight);
   const lShapeValid = Number.isFinite(parsedLForward) && parsedLForward >= 0.2 && parsedLForward <= 3.0
     && Number.isFinite(parsedLRight) && parsedLRight >= 0.2 && parsedLRight <= 3.0;
+  const realMaps = useRealMaps();
+  const activeMapName = realMaps.activeMapName;
+  const onArenaMap = isArenaMap(activeMapName);
+  // warehouse_arena keeps the 6 historical tests (+ custom stations); other maps get
+  // one route per station plus "all stations" tours (x N laps / x 3 benchmark suite).
+  const warehouseRoutes = useMemo(() => {
+    if (onArenaMap) {
+      const custom = buildStationRoutes(realMaps.stations.filter((st) => !st.builtin), { includeTours: false });
+      return custom.length ? [...WAREHOUSE_ROUTES, ...custom] : WAREHOUSE_ROUTES;
+    }
+    const routes = buildStationRoutes(realMaps.stations);
+    return routes.length ? routes : WAREHOUSE_ROUTES.filter((r) => r.id === "TO_HOME");
+  }, [onArenaMap, realMaps.stations]);
   const selectedWarehouseRoute = useMemo(
-    () => WAREHOUSE_ROUTES.find((r) => r.id === warehouseRouteId) ?? WAREHOUSE_ROUTES[0],
-    [warehouseRouteId],
+    () => warehouseRoutes.find((r) => r.id === warehouseRouteId) ?? warehouseRoutes[0],
+    [warehouseRoutes, warehouseRouteId],
   );
   const routeWaypoints = useMemo(() => {
     if (mode === "WAREHOUSE") {
@@ -433,6 +449,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         started_at: meta.startedAt || source.find((r) => r.wallTime)?.wallTime || null,
         ended_at: formatIsoHcm(),
         run_config: [...source].reverse().find((r) => r.runConfig)?.runConfig || null,
+        map_name: activeMapName || null,
         rows: source.map((r) => ({
           station: r.station,
           stage: r.stage || null,
@@ -758,9 +775,11 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         <span>Còn lại (m) <strong>{formatNumber(displayedDistance)}</strong></span>
       </div>
 
+      <RealMapCard realMaps={realMaps} disabled={active || squareRun.active || busy} />
+
       <div className="navigation-mode-switch" aria-label="Navigation goal mode">
         {[
-          { id: "WAREHOUSE", label: "Trạm trên sa bàn" },
+          { id: "WAREHOUSE", label: onArenaMap ? "Trạm trên sa bàn" : `Trạm của map ${activeMapName}` },
           { id: "MANUAL", label: "Nhập tọa độ (x, y)" },
         ].map((item) => (
           <button
@@ -805,9 +824,9 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
             {mode === "WAREHOUSE" ? (
               <div className="route-picker">
                 {[
-                  { title: "Đi tới một trạm", routes: WAREHOUSE_ROUTES.filter((r) => !r.isLoop && !r.isSuite) },
-                  { title: "Bài kiểm thử", routes: WAREHOUSE_ROUTES.filter((r) => r.isLoop || r.isSuite) },
-                ].map((group) => (
+                  { title: "Đi tới một trạm", routes: warehouseRoutes.filter((r) => !r.isLoop && !r.isSuite) },
+                  { title: onArenaMap ? "Bài kiểm thử" : "Chạy vòng tất cả trạm của map hiện tại", routes: warehouseRoutes.filter((r) => r.isLoop || r.isSuite) },
+                ].filter((group) => group.routes.length > 0).map((group) => (
                   <fieldset key={group.title} className="route-group">
                     <legend>{group.title}</legend>
                     <div className="choice-list">
@@ -936,7 +955,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
                     {squareRun.active
                       ? `Đang chạy: Chặng ${squareRun.index + 1}/${routeWaypoints.length} · ${routeWaypoints[squareRun.index]?.stage ?? ""} → ${routeWaypoints[squareRun.index]?.label ?? ""}`
                       : squareRun.outcome === "COMPLETED"
-                        ? `Hoàn tất trọn bộ ${routeWaypoints.length}/${routeWaypoints.length} chặng (6 vòng × 3 lần) · ${squareRun.recoveries ?? 0} recovery`
+                        ? `Hoàn tất trọn bộ ${routeWaypoints.length}/${routeWaypoints.length} chặng (${(selectedWarehouseRoute.stages || []).length} bài × 3 lần) · ${squareRun.recoveries ?? 0} recovery`
                         : `Dừng ở Chặng ${Math.max(1, squareRun.index + 1)}/${routeWaypoints.length} (${squareRun.outcome}) · ${squareRun.recoveries ?? 0} recovery`}
                   </span>
                 )}

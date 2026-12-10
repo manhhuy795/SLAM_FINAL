@@ -17,8 +17,11 @@ import {
   getAmrCameraConfig,
   getTasks,
   predictCargoClass,
+  sendNavigationGoal,
   verifyTaskUnload,
 } from '../../../services/api';
+import useRealMaps from '../../map/useRealMaps';
+import { isArenaMap, resolveCargoStations } from '../../map/realMapStations';
 import { subscribeRealtime } from '../../../services/realtime';
 import { computePlacementZonePx, DEFAULT_TRAY_CONFIG } from './trayOverlay';
 
@@ -98,6 +101,37 @@ export default function AmrCameraPanel({ robot }) {
   const [blockReason, setBlockReason] = useState('');
   const [dispatchResult, setDispatchResult] = useState(null);
   const [error, setError] = useState('');
+
+  // cargo_class -> station of the active real-robot map. warehouse_arena keeps the WMS
+  // task flow (DE_DO_1/2/3 + 2-shot unload verification); other maps send Nav2 straight
+  // to the room/station that carries the matching cargo_class.
+  const realMaps = useRealMaps();
+  const roomMode = !isArenaMap(realMaps.activeMapName);
+  const cargoStations = resolveCargoStations(realMaps.stations, realMaps.activeMapName);
+  const classMeta = (className) => {
+    const base = getClassMeta(className);
+    if (!roomMode || !SHELF_MAP[className]) return base;
+    const station = cargoStations[className];
+    return {
+      ...base,
+      rackCode: station?.name || null,
+      rackLabel: station ? (station.label || station.name) : `Map ${realMaps.activeMapName} chưa gán trạm cho lớp này`,
+    };
+  };
+
+  async function deliverToStation(className) {
+    const station = cargoStations[className];
+    if (!station || !Number.isFinite(Number(station.x)) || !Number.isFinite(Number(station.y))) {
+      throw new Error(`Map ${realMaps.activeMapName} chưa có trạm nào gán loại hàng ${className}.`);
+    }
+    const nav = await sendNavigationGoal({ x: Number(station.x), y: Number(station.y), yaw: Number(station.yaw) || 0 });
+    setDispatchResult({
+      dispatched: true,
+      nav_mode: 'NAV2_MAP_STATION',
+      target_station: station.name,
+      message: `Đã gửi Nav2 #${nav?.command_id ?? '?'} tới ${station.name} (${Number(station.x).toFixed(2)}, ${Number(station.y).toFixed(2)}) trên map ${realMaps.activeMapName}.`,
+    });
+  }
 
   // Load server-pinned camera URL and single-source tray config (SSRF-safe)
   useEffect(() => {
@@ -199,7 +233,7 @@ export default function AmrCameraPanel({ robot }) {
     setVerifyResult(null);
     try {
       const res = await captureAndPredictAmrCamera({
-        auto_dispatch: autoDispatch,
+        auto_dispatch: autoDispatch && !roomMode,
         auto_navigate: true,
         require_unload_verification: requireUnloadVerify,
         robot_id: robot?.id ?? null,
@@ -209,6 +243,9 @@ export default function AmrCameraPanel({ robot }) {
       setResolvedClass(res.resolved_class || null);
       setBlockReason(res.block_reason || '');
       setDispatchResult(res.dispatch || null);
+      if (roomMode && autoDispatch && res.resolved_class) {
+        await deliverToStation(res.resolved_class);
+      }
       if (res.dispatch?.task && isActiveAmrTask(res.dispatch.task, robot?.id)) {
         setActiveTask(res.dispatch.task);
       }
@@ -257,7 +294,9 @@ export default function AmrCameraPanel({ robot }) {
       setResolvedClass(nextClass);
       setBlockReason(reason);
 
-      if (autoDispatch && nextClass) {
+      if (autoDispatch && nextClass && roomMode) {
+        await deliverToStation(nextClass);
+      } else if (autoDispatch && nextClass) {
         const conf = Math.max(...detected.map((o) => Number(o.confidence_percent || 0)));
         const disp = await dispatchFromCv({
           predicted_class: nextClass,
@@ -283,6 +322,10 @@ export default function AmrCameraPanel({ robot }) {
     setError('');
     setVerifyResult(null);
     try {
+      if (roomMode) {
+        await deliverToStation(className);
+        return;
+      }
       const disp = await dispatchFromCv({
         predicted_class: className,
         confidence_percent: recognition?.confidence_percent ?? null,
@@ -377,7 +420,7 @@ export default function AmrCameraPanel({ robot }) {
           gap: '8px',
         }}
       >
-        {Object.entries(SHELF_MAP).map(([cls, meta]) => (
+        {Object.keys(SHELF_MAP).map((cls) => [cls, classMeta(cls)]).map(([cls, meta]) => (
           <div
             key={cls}
             style={{
@@ -739,7 +782,7 @@ export default function AmrCameraPanel({ robot }) {
                 )}
                 {detectedObjects.map((obj) => {
                   const [x1, y1, x2, y2] = obj.bbox_xyxy || [0, 0, 0, 0];
-                  const meta = getClassMeta(obj.class_name);
+                  const meta = classMeta(obj.class_name);
                   return (
                     <g key={obj.id}>
                       <rect
@@ -856,18 +899,18 @@ export default function AmrCameraPanel({ robot }) {
                 >
                   <span>
                     <CheckCircle2 size={15} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
-                    Nhận diện: <strong>{getClassMeta(resolvedClass).viName}</strong> ({recognition.confidence_percent}%)
-                    → <strong>{getClassMeta(resolvedClass).rackCode}</strong>
+                    Nhận diện: <strong>{classMeta(resolvedClass).viName}</strong> ({recognition.confidence_percent}%)
+                    → <strong>{classMeta(resolvedClass).rackCode || '—'}</strong>
                   </span>
                   {!dispatchResult && !activeTask && (
                     <button
                       type="button"
                       className="primary-button"
-                      disabled={busy}
+                      disabled={busy || (roomMode && !cargoStations[resolvedClass])}
                       onClick={() => handleManualDispatch(resolvedClass)}
                       style={{ fontSize: '12px', padding: '5px 10px' }}
                     >
-                      Giao ngay tới {getClassMeta(resolvedClass).rackCode}
+                      Giao ngay tới {classMeta(resolvedClass).rackCode || '—'}
                     </button>
                   )}
                 </div>
@@ -919,7 +962,7 @@ export default function AmrCameraPanel({ robot }) {
             fontSize: '13px',
           }}
         >
-          <strong>{dispatchResult.task?.task_code}:</strong> {dispatchResult.message}
+          <strong>{dispatchResult.task?.task_code || dispatchResult.target_station}:</strong> {dispatchResult.message}
         </div>
       )}
     </div>
