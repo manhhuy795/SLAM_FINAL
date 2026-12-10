@@ -107,6 +107,13 @@ class AmrHardwareTelemetryPayload(BaseModel):
         return self
 
 
+class RealMapInfo(BaseModel):
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    updated_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    size_bytes: int | None = Field(default=None, ge=0)
+    has_grid: bool = False
+
+
 class RosStatusPayload(BaseModel):
     bridge_online: bool = True
     nav2_online: bool = False
@@ -127,6 +134,11 @@ class RosStatusPayload(BaseModel):
     bridge_queue_age_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     scan_stale_sec: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     scan_offline_sec: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # Real-robot saved maps (web_bridge real_maps.py, HARDWARE only).
+    active_map_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    slam_mode: Literal["mapping", "localization"] | None = None
+    available_maps: list[RealMapInfo] | None = Field(default=None, max_length=200)
+    map_operation: Literal["SAVE_SLAM_MAP", "LOAD_SLAM_MAP", "SET_INITIAL_POSE"] | None = None
     timestamp: float = Field(default_factory=time)
 
     @model_validator(mode="after")
@@ -290,3 +302,4 @@ class NavBenchmarkRequest(BaseModel):
     started_at: str | None = Field(default=None, max_length=40)
     ended_at: str | None = Field(default=None, max_length=40)
     run_config: dict[str, Any] | None = None
+    map_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")

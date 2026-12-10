@@ -784,6 +784,13 @@ def render_benchmark_chart(
     return out_png
 
 
+def _benchmark_map_name(requested: Any, run_config: dict[str, Any] | None) -> str | None:
+    for candidate in ((run_config or {}).get("MAP_NAME"), requested):
+        if isinstance(candidate, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", candidate):
+            return candidate
+    return None
+
+
 def save_benchmark_report(
     payload: dict[str, Any],
     base_dir: Path | None = None,
@@ -870,6 +877,8 @@ def save_benchmark_report(
         "started_at": started_at_iso,
         "ended_at": ended_at_iso,
         "run_config": run_config,
+        # Which saved slam_toolbox map the run used (warehouse_arena vs corridor_rooms ...).
+        "map_name": _benchmark_map_name(payload.get("map_name"), run_config),
         "error_definition": "Err_cm = settled pose (map->base_link after |v|,|w| ~ 0 for 0.5 s) vs goal; "
                             "self-estimated, not ground truth",
         "output_dir": str(run_dir),

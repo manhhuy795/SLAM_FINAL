@@ -146,6 +146,9 @@ app.include_router(
 
 app.include_router(maps_router, prefix="/api")
 
+from app.api.routes.real_maps import router as real_maps_router
+app.include_router(real_maps_router, prefix="/api")
+
 app.include_router(planning_router, prefix="/api")
 
 from app.api.routes.map_session import router as map_session_router

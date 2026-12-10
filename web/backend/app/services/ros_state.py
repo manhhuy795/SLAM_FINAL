@@ -27,6 +27,58 @@ class RosState:
         self._last_scan_points_monotonic = None
         self._amr_telemetry = {}
         self._pending_hardware_command = None
+        # Real-robot map commands (SAVE/LOAD_SLAM_MAP, SET_INITIAL_POSE): one at a time.
+        self._next_map_command_id = 1
+        self._map_command = None
+        self._map_command_claimed_at = None
+
+    MAP_COMMAND_CLAIM_TIMEOUT_SEC = 120.0
+
+    def enqueue_map_command(self, data):
+        """Queue one map command; refuses while another is pending or running."""
+        with self._lock:
+            current = self._map_command
+            if current is not None and current["state"] in {"PENDING", "RUNNING"}:
+                stale = (current["state"] == "RUNNING"
+                         and self._map_command_claimed_at is not None
+                         and monotonic() - self._map_command_claimed_at
+                         > self.MAP_COMMAND_CLAIM_TIMEOUT_SEC)
+                if not stale:
+                    raise ValueError("Map command %s is still %s"
+                                     % (current["command"], current["state"].lower()))
+            cmd = dict(data)
+            cmd.update(id=self._next_map_command_id, state="PENDING", message="",
+                       details={}, created_at=time(), finished_at=None)
+            self._next_map_command_id += 1
+            self._map_command = cmd
+            self._map_command_claimed_at = None
+            return deepcopy(cmd)
+
+    def claim_map_command(self):
+        with self._lock:
+            cmd = self._map_command
+            if cmd is None or cmd["state"] != "PENDING":
+                return None
+            cmd["state"] = "RUNNING"
+            self._map_command_claimed_at = monotonic()
+            return deepcopy(cmd)
+
+    def set_map_command_result(self, command_id, result):
+        with self._lock:
+            cmd = self._map_command
+            if cmd is None or cmd["id"] != command_id:
+                raise KeyError("Unknown map command %s" % command_id)
+            cmd.update(state=result["state"], message=result.get("message") or "",
+                       details=deepcopy(result.get("details") or {}),
+                       duration_s=result.get("duration_s"), finished_at=time())
+            for key in ("active_map_name", "slam_mode"):
+                if result.get(key):
+                    self._status[key] = result[key]
+            return deepcopy(cmd)
+
+    def get_map_command(self):
+        with self._lock:
+            return deepcopy(self._map_command)
 
     def enqueue_hardware_command(self, data):
         with self._lock:
