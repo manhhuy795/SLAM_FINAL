@@ -187,6 +187,19 @@ class RealMapRoutesTest(unittest.TestCase):
         self.assertEqual(self.client.post("/api/ros/real-maps/initial-pose",
                                           json={"x": 1, "y": 2, "yaw": 0.5}).status_code, 202)
 
+    def test_unclaimed_command_expires_and_is_never_delivered_late(self):
+        self.heartbeat("localization")
+        queued = self.client.post("/api/ros/real-maps/initial-pose", json={"x": 0, "y": 0, "yaw": 0}).json()
+        self.ros._map_command["_queued_monotonic"] -= 11.0
+        self.assertIsNone(self.client.get("/api/ros/real-maps/command").json())
+        last = self.client.get("/api/ros/real-maps").json()["last_command"]
+        self.assertEqual(last["state"], "EXPIRED")
+        self.assertNotIn("_queued_monotonic", last)
+        self.assertEqual(self.client.post(f"/api/ros/real-maps/command/{queued['id']}/result", json={
+            "id": queued["id"], "state": "SUCCEEDED"}).status_code, 404)
+        self.assertEqual(self.client.post("/api/ros/real-maps/initial-pose",
+                                          json={"x": 0, "y": 0, "yaw": 0}).status_code, 202)
+
     def test_command_rejected_while_navigating(self):
         self.heartbeat("localization")
         self.nav.set_nav2_online(True)

@@ -67,7 +67,7 @@ export default function useRealMaps({ pollMs = 5000 } = {}) {
       }
       if (message.type === "REAL_MAP_COMMAND_UPDATED") {
         setStatus((current) => (current ? { ...current, last_command: message.data } : current));
-        if (["SUCCEEDED", "WARNING", "FAILED"].includes(message.data?.state)) refresh();
+        if (["SUCCEEDED", "WARNING", "FAILED", "EXPIRED"].includes(message.data?.state)) refresh();
       }
       if (message.type === "REAL_MAP_STATIONS_UPDATED" && message.data?.map_name === activeRef.current) {
         setStations(message.data.stations || []);

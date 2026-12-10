@@ -33,10 +33,21 @@ class RosState:
         self._map_command_claimed_at = None
 
     MAP_COMMAND_CLAIM_TIMEOUT_SEC = 120.0
+    # A command the Pi did not pick up quickly is dropped, never executed late.
+    MAP_COMMAND_PENDING_TIMEOUT_SEC = 10.0
+
+    def _expire_pending_map_command(self):
+        cmd = self._map_command
+        if (cmd is not None and cmd["state"] == "PENDING"
+                and monotonic() - cmd["_queued_monotonic"] > self.MAP_COMMAND_PENDING_TIMEOUT_SEC):
+            cmd.update(state="EXPIRED", finished_at=time(),
+                       message="web_bridge did not claim the command within %.0f s"
+                       % self.MAP_COMMAND_PENDING_TIMEOUT_SEC)
 
     def enqueue_map_command(self, data):
         """Queue one map command; refuses while another is pending or running."""
         with self._lock:
+            self._expire_pending_map_command()
             current = self._map_command
             if current is not None and current["state"] in {"PENDING", "RUNNING"}:
                 stale = (current["state"] == "RUNNING"
@@ -48,37 +59,46 @@ class RosState:
                                      % (current["command"], current["state"].lower()))
             cmd = dict(data)
             cmd.update(id=self._next_map_command_id, state="PENDING", message="",
-                       details={}, created_at=time(), finished_at=None)
+                       details={}, created_at=time(), finished_at=None,
+                       _queued_monotonic=monotonic())
             self._next_map_command_id += 1
             self._map_command = cmd
             self._map_command_claimed_at = None
-            return deepcopy(cmd)
+            return self._public_map_command()
+
+    def _public_map_command(self):
+        cmd = self._map_command
+        if cmd is None:
+            return None
+        return {k: deepcopy(v) for k, v in cmd.items() if not k.startswith("_")}
 
     def claim_map_command(self):
         with self._lock:
+            self._expire_pending_map_command()
             cmd = self._map_command
             if cmd is None or cmd["state"] != "PENDING":
                 return None
             cmd["state"] = "RUNNING"
             self._map_command_claimed_at = monotonic()
-            return deepcopy(cmd)
+            return self._public_map_command()
 
     def set_map_command_result(self, command_id, result):
         with self._lock:
             cmd = self._map_command
-            if cmd is None or cmd["id"] != command_id:
-                raise KeyError("Unknown map command %s" % command_id)
+            if cmd is None or cmd["id"] != command_id or cmd["state"] != "RUNNING":
+                raise KeyError("Unknown or not running map command %s" % command_id)
             cmd.update(state=result["state"], message=result.get("message") or "",
                        details=deepcopy(result.get("details") or {}),
                        duration_s=result.get("duration_s"), finished_at=time())
             for key in ("active_map_name", "slam_mode"):
                 if result.get(key):
                     self._status[key] = result[key]
-            return deepcopy(cmd)
+            return self._public_map_command()
 
     def get_map_command(self):
         with self._lock:
-            return deepcopy(self._map_command)
+            self._expire_pending_map_command()
+            return self._public_map_command()
 
     def enqueue_hardware_command(self, data):
         with self._lock:

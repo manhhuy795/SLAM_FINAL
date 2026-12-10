@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { deleteMapStation, loadRealMap, saveRealMap } from "../../../services/api";
 import { MAP_NAME_PATTERN, degToRad } from "../../map/realMapStations";
 
-const STATE_TONE = { SUCCEEDED: "ok", WARNING: "active", FAILED: "bad", PENDING: "active", RUNNING: "active" };
+const STATE_TONE = { SUCCEEDED: "ok", WARNING: "active", FAILED: "bad", EXPIRED: "bad", PENDING: "active", RUNNING: "active" };
 
 function formatTime(epochSeconds) {
   if (!Number.isFinite(epochSeconds)) return "—";
