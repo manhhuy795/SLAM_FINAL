@@ -441,6 +441,8 @@ class NodeShutdownSafetyTest(unittest.TestCase):
             "geometry_msgs.msg",
             "nav_msgs",
             "nav_msgs.msg",
+            "sensor_msgs",
+            "sensor_msgs.msg",
             "std_msgs",
             "std_msgs.msg",
             "tf2_ros",
@@ -460,6 +462,7 @@ class NodeShutdownSafetyTest(unittest.TestCase):
         stubs["geometry_msgs.msg"].TransformStamped = MagicMock
         stubs["geometry_msgs.msg"].Twist = SimpleNamespace
         stubs["nav_msgs.msg"].Odometry = MagicMock
+        stubs["sensor_msgs.msg"].Imu = MagicMock
         stubs["std_msgs.msg"].Bool = SimpleNamespace
         stubs["std_msgs.msg"].String = SimpleNamespace
         stubs["tf2_ros"].TransformBroadcaster = MagicMock()

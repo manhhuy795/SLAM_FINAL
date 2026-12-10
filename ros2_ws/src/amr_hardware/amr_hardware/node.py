@@ -15,6 +15,7 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool, String
 from tf2_ros import TransformBroadcaster
 
+from .imu_calibration import GyroBiasTracker
 from .kinematics import EncoderOdometry, twist_to_wheel_velocities
 from .protocol import (
     RECOVERABLE_FAULTS,
@@ -109,6 +110,10 @@ class HardwareBridgeNode(Node):
         self.imu_topic = self.declare_parameter("imu_topic", "/imu/data").value
         self.imu_frame = self.declare_parameter("imu_frame", "base_link").value
         self.imu_yaw_sign = self._encoder_sign("imu_yaw_sign", 1)
+        self.imu_zupt_enabled = bool(
+            self.declare_parameter("imu_zupt_enabled", True).value
+        )
+        self.gyro_bias = GyroBiasTracker(enabled=self.imu_zupt_enabled)
         self.publish_odom_tf = bool(self.declare_parameter("publish_odom_tf", True).value)
         if not 2 <= self.counter_bits <= 32 or self.max_malformed_packets < 1:
             raise ValueError(
@@ -270,6 +275,7 @@ class HardwareBridgeNode(Node):
             self._last_wheel_deltas = (0, 0)
             self._raw_wheel_mps = (0.0, 0.0)
             self._est_wheel_mps = (0.0, 0.0)
+            self.gyro_bias.reset()
             self.fault_reason = "connected: clear emergency stop after encoder is online"
             self.left_target = self.right_target = 0.0
             self._write(stop_command(self._next_sequence()))
@@ -980,6 +986,7 @@ class HardwareBridgeNode(Node):
                     if self.reader is None:
                         return
                     self.odometry.reset_encoder_reference()
+                    self.gyro_bias.reset()
                     fault_this_batch = True
                 else:
                     delta_seq = (packet.sequence - self.last_packet.sequence) & 0xFFFFFFFF
@@ -1003,6 +1010,8 @@ class HardwareBridgeNode(Node):
             self.last_encoder_time = event.received_ns / 1_000_000_000
             if update is not None:
                 self._last_wheel_deltas = (update.delta_left, update.delta_right)
+                if update.delta_left != 0 or update.delta_right != 0:
+                    self.gyro_bias.note_motion(event.received_ns / 1_000_000_000)
                 half_track = 0.5 * self.wheel_separation
                 raw_l = update.linear_velocity - half_track * update.angular_velocity
                 raw_r = update.linear_velocity + half_track * update.angular_velocity
@@ -1065,13 +1074,21 @@ class HardwareBridgeNode(Node):
             self.tf_broadcaster.sendTransform(transform)
 
     def _publish_imu(self, packet):
+        now = time.monotonic()
+        raw_gz = packet.gz * float(self.imu_yaw_sign)
+        wheels_still = (
+            self._last_wheel_deltas == (0, 0)
+            and abs(self.left_target) <= 1e-6
+            and abs(self.right_target) <= 1e-6
+        )
+        filtered_gz = self.gyro_bias.filter(raw_gz, now, wheels_still=wheels_still)
         msg = Imu()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = self.imu_frame
         msg.orientation_covariance[0] = -1.0
         msg.angular_velocity.x = packet.gx
         msg.angular_velocity.y = packet.gy
-        msg.angular_velocity.z = packet.gz * float(self.imu_yaw_sign)
+        msg.angular_velocity.z = filtered_gz
         msg.angular_velocity_covariance[0] = 0.01
         msg.angular_velocity_covariance[4] = 0.01
         msg.angular_velocity_covariance[8] = 0.002
@@ -1131,6 +1148,8 @@ class HardwareBridgeNode(Node):
                 KeyValue(key="right_encoder_count", value=str(self.right_count)),
                 KeyValue(key="left_target_mps", value=f"{self.left_target:.6f}"),
                 KeyValue(key="right_target_mps", value=f"{self.right_target:.6f}"),
+                KeyValue(key="imu_gz_bias_rad_s", value=f"{self.gyro_bias.bias:.6f}"),
+                KeyValue(key="imu_bias_samples", value=str(self.gyro_bias.sample_count)),
                 KeyValue(
                     key="malformed_packets",
                     value=str(reader.malformed_consecutive if reader else self.malformed_packets),
