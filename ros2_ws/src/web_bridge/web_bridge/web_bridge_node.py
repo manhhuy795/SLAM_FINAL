@@ -2,6 +2,7 @@ import hashlib
 import http.client
 import json
 import math
+import os
 import queue
 import threading
 import time
@@ -235,6 +236,10 @@ class WebBridge(Node):
         self.declare_parameter("depart_target_front", 0.36)
         self.declare_parameter("depart_max_distance", 0.15)
         self.declare_parameter("depart_speed", 0.18)
+        # Real-robot saved maps (real_maps.py, HARDWARE only). Empty -> env AMR_MAPS_DIR /
+        # MAP_NAME / SLAM_MODE exported by start_robot.sh.
+        self.declare_parameter("real_maps", True)
+        self.declare_parameter("maps_dir", "")
 
         self.backend_url = str(
             self.get_parameter("backend_url").value
@@ -475,6 +480,20 @@ class WebBridge(Node):
         if self.get_parameter("managed_maps").value:
             from web_bridge.managed_maps import ManagedMaps
             self.managed_maps = ManagedMaps(self)
+
+        self.real_maps = None
+        if (self.telemetry_source == "HARDWARE" and not self.telemetry_only
+                and self.managed_maps is None and bool(self.get_parameter("real_maps").value)):
+            from web_bridge.real_maps import RealMapManager, default_maps_dir
+            maps_dir = str(self.get_parameter("maps_dir").value).strip() or default_maps_dir()
+            self.real_maps = RealMapManager(
+                self, maps_dir, os.environ.get("MAP_NAME", "warehouse_arena"),
+                os.environ.get("SLAM_MODE", "mapping"),
+            )
+            self.get_logger().info(
+                "Real map manager: dir=%s active=%s mode=%s"
+                % (maps_dir, self.real_maps.active_map_name, self.real_maps.slam_mode)
+            )
 
     def _map_callback(self, message):
         origin = message.info.origin
@@ -792,6 +811,8 @@ class WebBridge(Node):
                     "localization_available": self._last_pose is not None,
                     "tf_available": self._last_pose is not None,
                     "timestamp": time.time(),
+                    **(self.real_maps.snapshot()
+                       if getattr(self, "real_maps", None) is not None else {}),
                 },
             )
 
@@ -910,6 +931,12 @@ class WebBridge(Node):
                 )
                 return
             if self._navigation_command is not None:
+                return
+            real_maps = getattr(self, "real_maps", None)
+            if real_maps is not None and real_maps.busy:
+                self._post_navigation_terminal(
+                    command["id"], "REJECTED", 0, "Map operation %s in progress" % real_maps.busy
+                )
                 return
             if self.telemetry_source == "HARDWARE":
                 hw = self._latest_hardware_status
@@ -1612,6 +1639,9 @@ class WebBridge(Node):
         if base is None:
             return None
         cfg = dict(base)
+        real_maps = getattr(self, "real_maps", None)
+        if real_maps is not None and real_maps.active_map_name:
+            cfg["MAP_NAME"] = real_maps.active_map_name
         topics = self._collect_runtime_topics()
         if topics is not None:
             cfg["runtime_topics"] = topics
@@ -1892,6 +1922,8 @@ class WebBridge(Node):
     def destroy_node(self):
         if self.managed_maps:
             self.managed_maps.close()
+        if getattr(self, "real_maps", None) is not None:
+            self.real_maps.close()
         self._stop_sender.set()
         if hasattr(self, "_poll_wakeup"):
             self._poll_wakeup.set()

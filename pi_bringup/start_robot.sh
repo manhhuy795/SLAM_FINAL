@@ -14,6 +14,13 @@ LIDAR_Z="${LIDAR_Z:-0.15}"
 LIDAR_YAW="${LIDAR_YAW:--0.045}"
 SCAN_MIN_RANGE="${SCAN_MIN_RANGE:-0.16}"
 SLAM_MODE="${SLAM_MODE:-mapping}"
+# Saved slam_toolbox map under $ROOT_DIR/maps/<MAP_NAME>.{posegraph,data} (localization) and
+# the default name reported to the web UI / benchmark run_config (both modes).
+MAP_NAME="${MAP_NAME:-warehouse_arena}"
+if [[ ! "$MAP_NAME" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "[start_robot] ERROR: MAP_NAME='$MAP_NAME' must match [A-Za-z0-9_-]{1,64}" >&2
+  exit 1
+fi
 USE_EKF="${USE_EKF:-0}"
 SLIP_AWARE="${SLIP_AWARE:-1}"   # with USE_EKF=1: 1 = slip-aware EKF, 0 = standard EKF (A/B)
 AUTO_RELOC="${AUTO_RELOC:-0}"
@@ -35,6 +42,8 @@ CAMERA_PORT="${CAMERA_PORT:-8081}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$ROOT_DIR/logs"
+MAPS_DIR="$ROOT_DIR/maps"
+MAP_BASE="$MAPS_DIR/$MAP_NAME"
 mkdir -p "$LOG_DIR"
 RUN_TS="$(date +%Y%m%d_%H%M%S)"
 FLIGHT_FILE="$LOG_DIR/flight_${RUN_TS}.jsonl"
@@ -122,17 +131,25 @@ wait_for_topic /odom 15
 wait_for_topic /scan_fixed 15
 
 if [[ "$SLAM_MODE" == "localization" ]]; then
-  MAP_BASE="/home/huy/SLAM_KLTN_FINAL/maps/warehouse_arena"
   if [[ ! -f "${MAP_BASE}.posegraph" || ! -f "${MAP_BASE}.data" ]]; then
     echo "[3/5] ERROR: SLAM_MODE=localization requested but ${MAP_BASE}.{posegraph,data} is missing! Refusing to fall back to mapping." >&2
     exit 1
   fi
-  echo "[3/5] Starting slam_toolbox LOCALIZATION (slam_localization.yaml)..."
+  # localization_launch.py takes a single params file, so write a runtime copy of
+  # slam_localization.yaml whose only difference is map_file_name (the tracked file stays as is).
+  SLAM_LOC_PARAMS="${XDG_RUNTIME_DIR:-/tmp}/amr_slam_localization_${MAP_NAME}.yaml"
+  sed -E "s#^([[:space:]]*map_file_name:[[:space:]]*).*\$#\1${MAP_BASE}#" \
+    "$SCRIPT_DIR/slam_localization.yaml" > "$SLAM_LOC_PARAMS"
+  if ! grep -qxE "[[:space:]]*map_file_name:[[:space:]]*${MAP_BASE}" "$SLAM_LOC_PARAMS"; then
+    echo "[3/5] ERROR: could not set map_file_name=${MAP_BASE} in $SLAM_LOC_PARAMS" >&2
+    exit 1
+  fi
+  echo "[3/5] Starting slam_toolbox LOCALIZATION (map=${MAP_NAME}, params=$SLAM_LOC_PARAMS)..."
   ros2 launch slam_toolbox localization_launch.py use_sim_time:=false \
-    slam_params_file:="$SCRIPT_DIR/slam_localization.yaml" &
+    slam_params_file:="$SLAM_LOC_PARAMS" &
   PIDS+=($!)
 else
-  echo "[3/5] Starting slam_toolbox MAPPING (slam_real.yaml)..."
+  echo "[3/5] Starting slam_toolbox MAPPING (slam_real.yaml; save it from the web UI as a named map)..."
   ros2 launch slam_toolbox online_async_launch.py use_sim_time:=false \
     slam_params_file:="$SCRIPT_DIR/slam_real.yaml" &
   PIDS+=($!)
@@ -155,7 +172,7 @@ if [[ -n "$BACKEND_URL" ]]; then
   sleep 4
   echo "[5/5] Starting web_bridge -> $BACKEND_URL ..."
   # Run configuration recorded in each benchmark summary.json (web_bridge/measurement.py).
-  SLAM_MODE="$SLAM_MODE" USE_EKF="$USE_EKF" SLIP_AWARE="$SLIP_AWARE" SLIP_AWARE_EFFECTIVE="$SLIP_AWARE_EFFECTIVE" AUTO_RELOC="$AUTO_RELOC" AMR_BRINGUP_DIR="$SCRIPT_DIR" ros2 launch web_bridge web_bridge.launch.py \
+  SLAM_MODE="$SLAM_MODE" MAP_NAME="$MAP_NAME" AMR_MAPS_DIR="$MAPS_DIR" USE_EKF="$USE_EKF" SLIP_AWARE="$SLIP_AWARE" SLIP_AWARE_EFFECTIVE="$SLIP_AWARE_EFFECTIVE" AUTO_RELOC="$AUTO_RELOC" AMR_BRINGUP_DIR="$SCRIPT_DIR" ros2 launch web_bridge web_bridge.launch.py \
     use_sim_time:=false telemetry_source:=HARDWARE telemetry_only:=false backend_url:="$BACKEND_URL" &
   PIDS+=($!)
 else

@@ -4,8 +4,14 @@
 
 set -eo pipefail
 
+# Usage: ./save_arena_map.sh [MAP_NAME]   (default: warehouse_arena)
+MAP_NAME="${1:-${MAP_NAME:-warehouse_arena}}"
+if [[ ! "$MAP_NAME" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "ERROR: MAP_NAME='$MAP_NAME' must match [A-Za-z0-9_-]{1,64}" >&2
+  exit 1
+fi
 MAP_DIR="${HOME}/SLAM_KLTN_FINAL/maps"
-MAP_BASE="${MAP_DIR}/warehouse_arena"
+MAP_BASE="${MAP_DIR}/${MAP_NAME}"
 mkdir -p "$MAP_DIR"
 
 source /opt/ros/jazzy/setup.bash
@@ -26,4 +32,4 @@ ros2 run nav2_map_server map_saver_cli -f "${MAP_BASE}" --ros-args -p save_map_t
 
 echo ""
 echo "=== Saved map files ==="
-ls -lh "${MAP_DIR}"/warehouse_arena*
+ls -lh "${MAP_BASE}".*
