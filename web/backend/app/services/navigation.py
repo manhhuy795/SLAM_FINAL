@@ -25,6 +25,7 @@ class NavigationState:
             "error_code": 0,
             "error_message": "",
             "cancel_requested": False,
+            "arrival": None,
             "timestamp": None,
         }
 
@@ -71,6 +72,7 @@ class NavigationState:
                 "error_code": 0,
                 "error_message": "",
                 "cancel_requested": False,
+                "arrival": None,
                 "timestamp": time(),
             }
             return deepcopy(self._status)
@@ -141,6 +143,7 @@ class NavigationState:
                 "error_code",
                 "error_message",
                 "cancel_requested",
+                "arrival",
             ):
                 if key in data:
                     self._status[key] = data[key]

@@ -310,5 +310,114 @@ class HomeReverseApproachTest(unittest.TestCase):
         self.assertAlmostEqual(goal.pose.pose.position.x, 0.80)
 
 
+
+@unittest.skipIf(WebBridge is None, "Requires sourced ROS 2 environment")
+class ArrivalMeasurementTest(unittest.TestCase):
+    """SUCCEEDED waits (timer, no blocking) for a still robot, then posts both snapshots."""
+
+    def setUp(self):
+        import time as _time
+        from web_bridge.measurement import MapOdomHistory
+
+        b = WebBridge.__new__(WebBridge)
+        b._navigation_command = {"id": 21}
+        b._navigation_goal_handle = None
+        b._navigation_state = "NAVIGATING"
+        b._navigation_feedback = {"navigation_time": 12.5, "number_of_recoveries": 0}
+        b._cancel_requested = False
+        b._cancel_in_flight = False
+        b._home_seq = None
+        b._home_started = None
+        b._enqueue = Mock()
+        b.get_logger = Mock()
+        b.get_clock = Mock()
+        b.get_clock.return_value.now.return_value.nanoseconds = 5_000_000_000
+        b.robot_base_frame = "base_link"
+        b._arrival_measurement = True
+        b._arrival_timer = None
+        b._run_config = {"USE_EKF": "0"}
+        b._map_odom_history = MapOdomHistory()
+        now = _time.monotonic()
+        b._map_odom_history.add(now - 1.5, (0.0, 0.0, 0.0))
+        b._map_odom_history.add(now - 0.5, (0.02, 0.0, 0.0))
+        self.frames = {"base_link": (1.08, 0.66, 1.5), "odom": (0.02, 0.0, 0.0)}
+        b._lookup_frame_pose = lambda frame, stamp=None: self.frames.get(frame)
+
+        def lookup_stamped(target, source):
+            # map->odom future-stamped 0.5 s ahead of odom->base_link, as slam_toolbox does.
+            from web_bridge.measurement import se2_compose, se2_inverse
+            if (target, source) == ("map", "odom"):
+                return self.frames["odom"], 100.5
+            if (target, source) == ("odom", "base_link"):
+                return se2_compose(se2_inverse(self.frames["odom"]), self.frames["base_link"]), 100.0
+            return None, None
+
+        b._lookup_transform_stamped = lookup_stamped
+        b.map_frame = "map"
+        b._latest_odom = {"linear_mps": 0.16, "angular_radps": 0.0}
+        b._last_odom = now
+        self.timers = []
+
+        def create_timer(period, callback, clock=None):
+            timer = Mock(callback=callback)
+            self.timers.append(timer)
+            return timer
+
+        b.create_timer = create_timer
+        b.destroy_timer = Mock()
+        self.bridge = b
+
+    def finish(self, status):
+        future = Future()
+        future.set_result(SimpleNamespace(status=status, result=SimpleNamespace(error_code=0, error_msg="")))
+        self.bridge._result_callback(future, 21)
+
+    def test_succeeded_waits_for_settle_then_posts_both_snapshots(self):
+        import time as _time
+
+        b = self.bridge
+        self.finish(GoalStatus.STATUS_SUCCEEDED)
+        b._enqueue.assert_not_called()  # terminal held back until settled
+        self.assertEqual(len(self.timers), 1)
+        self.frames.update({"base_link": (1.10, 0.69, 1.52), "odom": (0.02, 0.03, 0.0)})
+        b._latest_odom = {"linear_mps": 0.0, "angular_radps": 0.0}
+        end = _time.monotonic() + 0.7
+        while b._enqueue.call_count == 0 and _time.monotonic() < end:
+            b._last_odom = _time.monotonic()
+            self.timers[-1].callback()
+            _time.sleep(0.05)
+        payload = b._enqueue.call_args.args[1]
+        self.assertEqual(payload["state"], "SUCCEEDED")
+        arrival = payload["arrival"]
+        for key, value in {"x": 1.08, "y": 0.66, "yaw": 1.5}.items():
+            self.assertAlmostEqual(arrival["succ"]["pose"][key], value, places=9)
+        self.assertAlmostEqual(arrival["succ"]["vx"], 0.16)
+        self.assertAlmostEqual(arrival["settled"]["pose"]["x"], 1.10, places=9)
+        self.assertEqual(arrival["tf_pose_source"], "composed")
+        self.assertAlmostEqual(arrival["map_odom_stamp_lead_s"], 0.5)
+        self.assertAlmostEqual(arrival["last_map_odom_corr_age_s"], 0.5, delta=0.1)
+        self.assertLessEqual(arrival["decomp_residual_cm"], 1e-6)
+        self.assertFalse(arrival["settle_timeout"])
+        self.assertGreaterEqual(arrival["settle_s"], 0.5)
+        self.assertAlmostEqual(arrival["map_odom_jump_cm"], 3.0, places=6)
+        self.assertAlmostEqual(arrival["map_odom_drift_2s_cm"], 2.0, places=6)
+        self.assertEqual(arrival["run_config"]["USE_EKF"], "0")
+        self.assertIsNone(b._navigation_command)
+        self.assertIsNone(b._arrival_timer)
+
+    def test_failed_posts_immediately_with_succ_snapshot_only(self):
+        self.finish(GoalStatus.STATUS_ABORTED)
+        payload = self.bridge._enqueue.call_args.args[1]
+        self.assertEqual(payload["state"], "FAILED")
+        self.assertIsNone(payload["arrival"]["settled"])
+        self.assertAlmostEqual(payload["arrival"]["succ"]["pose"]["x"], 1.08, places=9)
+        self.assertEqual(self.timers, [])
+
+    def test_disabled_measurement_keeps_old_payload(self):
+        self.bridge._arrival_measurement = False
+        self.finish(GoalStatus.STATUS_SUCCEEDED)
+        self.assertNotIn("arrival", self.bridge._enqueue.call_args.args[1])
+
+
 if __name__ == "__main__":
     unittest.main()

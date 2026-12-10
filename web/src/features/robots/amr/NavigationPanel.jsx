@@ -18,6 +18,7 @@ import {
   subscribeRealtimeStatus,
 } from "../../../services/realtime";
 import { isWorldPointInMap } from "../../map/transforms/slamMap";
+import { formatIsoHcm, measureArrival, measurementPayload } from "./arrivalMeasurement";
 
 
 const ACTIVE_STATES = new Set(["SENDING", "NAVIGATING"]);
@@ -216,7 +217,6 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   const [arrivalLogs, setArrivalLogs] = useState([]);
   const arrivalLogsRef = useRef([]);
   // Arrival rows still being measured (pose fetch); the auto-report waits for them.
-  const pendingArrivalsRef = useRef(new Set());
   const runSessionRef = useRef(null);
   const [benchmarkReport, setBenchmarkReport] = useState(null);
   const [savedReports, setSavedReports] = useState([]);
@@ -430,6 +430,9 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
         route_label: meta.routeLabel || (mode === "WAREHOUSE" ? selectedWarehouseRoute.label : mode),
         outcome: meta.outcome || "MANUAL_EXPORT",
         tolerance_cm: 6.0,
+        started_at: meta.startedAt || source.find((r) => r.wallTime)?.wallTime || null,
+        ended_at: formatIsoHcm(),
+        run_config: [...source].reverse().find((r) => r.runConfig)?.runConfig || null,
         rows: source.map((r) => ({
           station: r.station,
           stage: r.stage || null,
@@ -443,6 +446,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           err_cm: r.errCm != null && Number.isFinite(r.errCm) ? Number(r.errCm.toFixed(2)) : null,
           time_s: r.navSec != null && Number.isFinite(r.navSec) ? Number(r.navSec.toFixed(2)) : null,
           recoveries: Number(r.recoveries) || 0,
+          ...measurementPayload(r.measurement),
         })),
       };
       const report = await submitNavBenchmarkReport(payload);
@@ -465,61 +469,44 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
     const snapWaypoints = routeWaypoints;
     const snapIdx = squareRun.active ? squareRun.index : -1;
     const snapSessionId = runSessionRef.current?.id ?? null;
-    let settle;
-    const pending = new Promise((resolve) => { settle = resolve; });
-    pendingArrivalsRef.current.add(pending);
-    window.setTimeout(async () => {
-     try {
-      const freshPose = await getRosPose().catch(() => null);
-      const g = snapStatus.goal;
-      const p = (freshPose && Number.isFinite(Number(freshPose.x)))
-        ? freshPose
-        : ((latestPoseRef.current && Number.isFinite(Number(latestPoseRef.current.x)))
-          ? latestPoseRef.current
-          : snapStatus.current_pose);
-      const tx = Number(g?.x);
-      const ty = Number(g?.y);
-      const ax = Number(p?.x);
-      const ay = Number(p?.y);
-      const hasBoth = Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(ax) && Number.isFinite(ay);
-      const dxCm = hasBoth ? (ax - tx) * 100 : null;
-      const dyCm = hasBoth ? (ay - ty) * 100 : null;
-      const errCm = hasBoth ? Math.hypot(dxCm, dyCm) : null;
+    // web_bridge posts SUCCEEDED only after the settled snapshot, so the pose is in the
+    // status itself (status.arrival); no delayed GET /ros/pose any more.
+    const m = measureArrival(snapStatus, latestPoseRef.current);
+    const { tx, ty } = m;
 
-      const idxPt = snapIdx >= 0 && snapIdx < snapWaypoints.length ? snapWaypoints[snapIdx] : null;
-      const matchedPt = (idxPt && Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(idxPt.x - tx, idxPt.y - ty) < 0.02)
-        ? idxPt
-        : snapWaypoints.find(
-          (pt) => Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(pt.x - tx, pt.y - ty) < 0.02,
-        );
-      const stationLabel = matchedPt?.label
-        || (Number.isFinite(tx) && Number.isFinite(ty) ? `(${tx.toFixed(2)}, ${ty.toFixed(2)})` : `CMD #${snapStatus.command_id}`);
+    const idxPt = snapIdx >= 0 && snapIdx < snapWaypoints.length ? snapWaypoints[snapIdx] : null;
+    const matchedPt = (idxPt && Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(idxPt.x - tx, idxPt.y - ty) < 0.02)
+      ? idxPt
+      : snapWaypoints.find(
+        (pt) => Number.isFinite(tx) && Number.isFinite(ty) && Math.hypot(pt.x - tx, pt.y - ty) < 0.02,
+      );
+    const stationLabel = matchedPt?.label
+      || (Number.isFinite(tx) && Number.isFinite(ty) ? `(${tx.toFixed(2)}, ${ty.toFixed(2)})` : `CMD #${snapStatus.command_id}`);
 
-      const row = {
-          id: snapStatus.command_id,
-          runSessionId: snapSessionId,
-          time: new Date().toLocaleTimeString(),
-          station: stationLabel,
-          stage: matchedPt?.stage ?? null,
-          state: snapStatus.state,
-          tx,
-          ty,
-          ax,
-          ay,
-          dxCm,
-          dyCm,
-          errCm,
-          navSec: Number.isFinite(Number(snapStatus.navigation_time)) ? Number(snapStatus.navigation_time) : null,
-          recoveries: snapStatus.number_of_recoveries ?? 0,
-      };
-      // Update the ref now (not after the next render) so the auto-report sees this row.
-      arrivalLogsRef.current = [...arrivalLogsRef.current.slice(-299), row];
-      setArrivalLogs((prev) => [...prev.slice(-299), row]);
-     } finally {
-      pendingArrivalsRef.current.delete(pending);
-      settle();
-     }
-    }, 250);
+    const row = {
+      id: snapStatus.command_id,
+      runSessionId: snapSessionId,
+      time: new Date().toLocaleTimeString(),
+      wallTime: m.measurement.wall_time,
+      station: stationLabel,
+      stage: matchedPt?.stage ?? null,
+      state: snapStatus.state,
+      tx,
+      ty,
+      ax: m.ax,
+      ay: m.ay,
+      dxCm: m.dxCm,
+      dyCm: m.dyCm,
+      errCm: m.errCm,
+      navSec: Number.isFinite(Number(snapStatus.navigation_time)) ? Number(snapStatus.navigation_time) : null,
+      recoveries: snapStatus.number_of_recoveries ?? 0,
+      poseSource: m.poseSource,
+      measurement: m.measurement,
+      runConfig: m.runConfig,
+    };
+    // Update the ref now (not after the next render) so the auto-report sees this row.
+    arrivalLogsRef.current = [...arrivalLogsRef.current.slice(-299), row];
+    setArrivalLogs((prev) => [...prev.slice(-299), row]);
   }, [status, routeWaypoints, squareRun.active, squareRun.index]);
 
   useEffect(() => {
@@ -527,10 +514,8 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
     const session = runSessionRef.current;
     if (!session || session.submitted) return;
     let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      // The last leg (often the FAILED one) is appended 250 ms + a pose round-trip after
-      // its status: wait for every pending arrival instead of racing a fixed delay.
-      await Promise.allSettled([...pendingArrivalsRef.current]);
+    const timer = window.setTimeout(() => {
+      // Arrival rows are appended synchronously when the terminal status arrives.
       if (cancelled || session.submitted) return;
       session.submitted = true;
       const sessionRows = arrivalLogsRef.current.filter((row) => row.runSessionId === session.id);
@@ -540,6 +525,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           routeId: session.routeId,
           routeLabel: session.routeLabel,
           outcome: squareRun.outcome,
+          startedAt: session.startedAt,
         });
       }
     }, 550);
@@ -674,6 +660,7 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           id: Date.now(),
           routeId,
           routeLabel,
+          startedAt: formatIsoHcm(),
           submitted: false,
         };
         setReportError(null);
@@ -1135,8 +1122,15 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           {benchmarkReport && (
             <>
               <div className="report-meta">
-                <strong>{benchmarkReport.route_label}</strong> · {benchmarkReport.created_at} · Lưu tại: {benchmarkReport.output_dir}
+                <strong>{benchmarkReport.route_label}</strong>
+                {benchmarkReport.run_config?.config_label ? ` [${benchmarkReport.run_config.config_label}]` : ""}
+                {" · "}{benchmarkReport.created_at} · Lưu tại: {benchmarkReport.output_dir}
               </div>
+              {Array.isArray(benchmarkReport.run_config?.config_warnings) && benchmarkReport.run_config.config_warnings.length > 0 && (
+                <div className="map-error" style={{ marginBottom: "6px", background: "#fffbeb", borderColor: "#f59e0b", color: "#92400e" }}>
+                  <strong>Cảnh báo cấu hình:</strong> {benchmarkReport.run_config.config_warnings.join(" | ")}
+                </div>
+              )}
               <img
                 src={`${getNavBenchmarkChartUrl(benchmarkReport.run_id)}?t=${encodeURIComponent(benchmarkReport.created_at || "")}`}
                 alt={`Biểu đồ benchmark ${benchmarkReport.run_id}`}

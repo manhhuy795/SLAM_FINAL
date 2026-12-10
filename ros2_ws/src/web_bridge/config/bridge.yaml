@@ -10,6 +10,9 @@ web_bridge:
     map_frame: map
     robot_base_frame: base_link
     pose_publish_period_sec: 0.2
+    # Benchmark: SUCCEEDED waits up to 3 s for /odom to be still, then reports the settled
+    # map->base_link + map->odom snapshot (succ/settled/jump) in the terminal status.
+    arrival_measurement: true
     heartbeat_period_sec: 0.2
     scan_stale_sec: 0.5
     scan_offline_sec: 3.0

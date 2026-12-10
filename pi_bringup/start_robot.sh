@@ -17,6 +17,15 @@ SLAM_MODE="${SLAM_MODE:-mapping}"
 USE_EKF="${USE_EKF:-0}"
 SLIP_AWARE="${SLIP_AWARE:-1}"   # with USE_EKF=1: 1 = slip-aware EKF, 0 = standard EKF (A/B)
 AUTO_RELOC="${AUTO_RELOC:-0}"
+if [[ "$USE_EKF" != "1" && "$SLIP_AWARE" == "1" ]]; then
+  echo "[start_robot] WARNING: SLIP_AWARE=1 has no effect when USE_EKF=0 (slip_aware_odom/EKF not running); exporting SLIP_AWARE_EFFECTIVE=0" >&2
+  SLIP_AWARE_EFFECTIVE="0"
+elif [[ "$USE_EKF" == "1" && "$SLIP_AWARE" == "1" ]]; then
+  SLIP_AWARE_EFFECTIVE="1"
+else
+  SLIP_AWARE_EFFECTIVE="0"
+fi
+export SLIP_AWARE_EFFECTIVE
 IMU_YAW_SIGN="${IMU_YAW_SIGN:-1}"
 FLIGHT_LOG="${FLIGHT_LOG:-1}"
 ENABLE_CAMERA="${ENABLE_CAMERA:-1}"
@@ -145,7 +154,8 @@ PIDS+=($!)
 if [[ -n "$BACKEND_URL" ]]; then
   sleep 4
   echo "[5/5] Starting web_bridge -> $BACKEND_URL ..."
-  ros2 launch web_bridge web_bridge.launch.py \
+  # Run configuration recorded in each benchmark summary.json (web_bridge/measurement.py).
+  SLAM_MODE="$SLAM_MODE" USE_EKF="$USE_EKF" SLIP_AWARE="$SLIP_AWARE" SLIP_AWARE_EFFECTIVE="$SLIP_AWARE_EFFECTIVE" AUTO_RELOC="$AUTO_RELOC" AMR_BRINGUP_DIR="$SCRIPT_DIR" ros2 launch web_bridge web_bridge.launch.py \
     use_sim_time:=false telemetry_source:=HARDWARE telemetry_only:=false backend_url:="$BACKEND_URL" &
   PIDS+=($!)
 else

@@ -15,6 +15,8 @@ from builtin_interfaces.msg import Duration
 from geometry_msgs.msg import Point, PoseStamped, Twist
 from nav2_msgs.action import BackUp, NavigateToPose, Spin
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from rcl_interfaces.msg import Log as RosoutLog
+from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
 from rclpy.clock import Clock, ClockType
 from rclpy.node import Node
@@ -28,6 +30,20 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from .departure import DepartureConfig, departure_command, needs_departure, scan_clearances
 from .home_approach import HomeApproachConfig, HomeApproachSequence, is_home_goal, reverse_command
+from .measurement import (
+    MapOdomHistory,
+    RecoveryReasonTracker,
+    SettleDetector,
+    build_arrival,
+    collect_run_config,
+    consistent_map_pose,
+    evaluate_config_flags,
+    is_yaw_controlled,
+    make_snapshot,
+    se2_compose,
+    se2_inverse,
+    wall_time_iso,
+)
 from .scan_diagnostics import ScanDiagnostics, scan_status
 from .hardware_telemetry import parse_hardware_status, parse_odometry
 from .time_utils import ros_time_to_seconds, transform_timestamp
@@ -181,6 +197,8 @@ class WebBridge(Node):
         self.declare_parameter("navigation_path_topic", "/plan")
         self.declare_parameter("nav2_action_name", "/navigate_to_pose")
         self.declare_parameter("map_frame", "map")
+        # Benchmark: settled map->base_link / map->odom snapshot attached to SUCCEEDED.
+        self.declare_parameter("arrival_measurement", True)
         self.declare_parameter("robot_base_frame", "base_link")
         self.declare_parameter("pose_publish_period_sec", 0.2)
         self.declare_parameter("heartbeat_period_sec", 0.2)
@@ -335,6 +353,27 @@ class WebBridge(Node):
         self._depart_timer = None
         self._depart_scan = None
         self._depart_scan_time = None
+        self._arrival_measurement = bool(self.get_parameter("arrival_measurement").value)
+        self._arrival_timer = None
+        self._map_odom_history = MapOdomHistory()
+        self._recovery_tracker = RecoveryReasonTracker()
+        self._run_config = collect_run_config() if self._arrival_measurement else None
+        self._rosout_sub = None
+        self._controller_param_client = None
+        self._slam_param_client = None
+        self._nav2_runtime_queried = False
+        self._slam_runtime_queried = False
+        if self._arrival_measurement:
+            self._rosout_sub = self.create_subscription(
+                RosoutLog, "/rosout", self._rosout_callback, 100,
+            )
+            self._controller_param_client = self.create_client(
+                GetParameters, "/controller_server/get_parameters",
+            )
+            self._slam_param_client = self.create_client(
+                GetParameters, "/slam_toolbox/get_parameters",
+            )
+            self.get_logger().info("Arrival measurement enabled; run config %s" % json.dumps(self._run_config))
         if self.depart_cfg.enabled:
             self.depart_scan_sub = self.create_subscription(
                 LaserScan, str(self.get_parameter("depart_scan_topic").value),
@@ -588,7 +627,7 @@ class WebBridge(Node):
         self._last_path_signature = signature
         self._enqueue("/api/ros/navigation/path", payload)
 
-    def _lookup_frame_pose(self, source_frame, stamp=None):
+    def _lookup_transform_pose(self, target_frame, source_frame, stamp=None):
         query_time = Time()
         if stamp is not None:
             try:
@@ -597,7 +636,7 @@ class WebBridge(Node):
                 query_time = Time()
         try:
             transform = self.tf_buffer.lookup_transform(
-                self.map_frame,
+                target_frame,
                 source_frame,
                 query_time,
             )
@@ -606,7 +645,7 @@ class WebBridge(Node):
                 return None
             try:
                 transform = self.tf_buffer.lookup_transform(
-                    self.map_frame,
+                    target_frame,
                     source_frame,
                     Time(),
                 )
@@ -618,6 +657,23 @@ class WebBridge(Node):
             float(translation.y),
             quaternion_to_yaw(transform.transform.rotation),
         )
+
+    def _lookup_transform_stamped(self, target_frame, source_frame):
+        """Latest target->source as ((x, y, yaw), header stamp in s), or (None, None)."""
+        try:
+            transform = self.tf_buffer.lookup_transform(target_frame, source_frame, Time())
+        except TransformException:
+            return None, None
+        translation = transform.transform.translation
+        pose = (
+            float(translation.x),
+            float(translation.y),
+            quaternion_to_yaw(transform.transform.rotation),
+        )
+        return pose, ros_time_to_seconds(transform.header.stamp)
+
+    def _lookup_frame_pose(self, source_frame, stamp=None):
+        return self._lookup_transform_pose(self.map_frame, source_frame, stamp=stamp)
 
     def _lookup_pose(self):
         try:
@@ -658,6 +714,10 @@ class WebBridge(Node):
                 })
         if self.telemetry_only:
             return
+
+        if getattr(self, "_arrival_measurement", False):
+            self._map_odom_history.add(now, self._lookup_frame_pose("odom"))
+            self._query_runtime_params_if_ready()
 
         if (
             self._latest_map is not None
@@ -878,6 +938,9 @@ class WebBridge(Node):
             self._cancel_requested = False
             self._cancel_in_flight = False
             self._last_path_signature = None
+            tracker = getattr(self, "_recovery_tracker", None)
+            if tracker is not None:
+                tracker.reset()
             if getattr(self, "managed_maps", None):
                 self.managed_maps.dispatch(command)
             else:
@@ -1067,6 +1130,12 @@ class WebBridge(Node):
                     % (100.0 * math.hypot(pose[0] - self.home_cfg.home_x, pose[1] - self.home_cfg.home_y))
                 )
             self._navigation_feedback["distance_remaining"] = 0.0
+            if getattr(self, "_arrival_measurement", False):
+                command_id = command["id"]
+                self._measure_arrival(lambda arrival: self._post_navigation_terminal(
+                    command_id, "SUCCEEDED", 0, "", arrival=arrival,
+                ))
+                return
             self._post_navigation_terminal(command["id"], "SUCCEEDED", 0, "")
             return
         if step.kind == "failed":
@@ -1353,6 +1422,26 @@ class WebBridge(Node):
                 return
             if state == "SUCCEEDED":
                 self._navigation_feedback["distance_remaining"] = 0.0
+            if getattr(self, "_arrival_measurement", False):
+                if state == "SUCCEEDED":
+                    # Terminal status waits (timer, never blocking) for the settled snapshot.
+                    self._measure_arrival(lambda arrival: self._post_navigation_terminal(
+                        command_id, state, error_code, error_msg, arrival=arrival,
+                    ))
+                    return
+                self._post_navigation_terminal(
+                    command_id, state, error_code, error_msg,
+                    arrival=build_arrival(
+                        self._arrival_snapshot(),
+                        run_config=self._current_run_config(),
+                        recovery_reasons=(
+                            self._recovery_tracker.summary()
+                            if getattr(self, "_recovery_tracker", None) is not None
+                            else None
+                        ),
+                    ),
+                )
+                return
             self._post_navigation_terminal(
                 command_id,
                 state,
@@ -1398,12 +1487,233 @@ class WebBridge(Node):
             payload,
         )
 
+    def _rosout_callback(self, message):
+        if self._navigation_command is None:
+            return
+        tracker = getattr(self, "_recovery_tracker", None)
+        if tracker is not None:
+            tracker.record(
+                getattr(message, "name", ""),
+                getattr(message, "level", 0),
+                getattr(message, "msg", ""),
+            )
+
+    @staticmethod
+    def _extract_param_value(param_val):
+        ptype = getattr(param_val, "type", 0)
+        if ptype == 1:
+            return bool(param_val.bool_value)
+        if ptype == 2:
+            return int(param_val.integer_value)
+        if ptype == 3:
+            return float(param_val.double_value)
+        if ptype == 4:
+            return str(param_val.string_value)
+        return None
+
+    def _query_runtime_params_if_ready(self):
+        if self._run_config is None:
+            return
+        ctrl_client = getattr(self, "_controller_param_client", None)
+        if ctrl_client is not None and not getattr(self, "_nav2_runtime_queried", False):
+            if ctrl_client.service_is_ready():
+                self._nav2_runtime_queried = True
+                req = GetParameters.Request()
+                names = [
+                    "general_goal_checker.xy_goal_tolerance",
+                    "general_goal_checker.yaw_goal_tolerance",
+                    "general_goal_checker.stateful",
+                    "general_goal_checker.plugin",
+                    "FollowPath.plugin",
+                    "FollowPath.min_approach_linear_velocity",
+                    "FollowPath.desired_linear_vel",
+                ]
+                req.names = names
+                fut = ctrl_client.call_async(req)
+                fut.add_done_callback(lambda f: self._on_nav2_params_response(f, names))
+        slam_client = getattr(self, "_slam_param_client", None)
+        if slam_client is not None and not getattr(self, "_slam_runtime_queried", False):
+            if slam_client.service_is_ready():
+                self._slam_runtime_queried = True
+                req = GetParameters.Request()
+                names = [
+                    "mode",
+                    "minimum_travel_distance",
+                    "minimum_travel_heading",
+                    "do_loop_closing",
+                ]
+                req.names = names
+                fut = slam_client.call_async(req)
+                fut.add_done_callback(lambda f: self._on_slam_params_response(f, names))
+
+    def _on_nav2_params_response(self, future, names):
+        try:
+            resp = future.result()
+        except Exception:
+            return
+        if resp is None or not getattr(resp, "values", None) or self._run_config is None:
+            return
+        parsed = {n: self._extract_param_value(v) for n, v in zip(names, resp.values)}
+        if not any(v is not None for v in parsed.values()):
+            return
+        nav2 = dict(self._run_config.get("nav2_params") or {})
+        mapping = {
+            "general_goal_checker.xy_goal_tolerance": "xy_goal_tolerance",
+            "general_goal_checker.yaw_goal_tolerance": "yaw_goal_tolerance",
+            "general_goal_checker.stateful": "goal_checker_stateful",
+            "general_goal_checker.plugin": "goal_checker_plugin",
+            "FollowPath.plugin": "controller_plugin",
+            "FollowPath.min_approach_linear_velocity": "min_approach_linear_velocity",
+            "FollowPath.desired_linear_vel": "desired_linear_vel",
+        }
+        for src_key, dst_key in mapping.items():
+            if parsed.get(src_key) is not None:
+                nav2[dst_key] = parsed[src_key]
+        nav2["source"] = "ros_runtime"
+        self._run_config["nav2_params"] = nav2
+        if nav2.get("yaw_goal_tolerance") is not None:
+            self._run_config["yaw_goal_tolerance"] = nav2["yaw_goal_tolerance"]
+            self._run_config["yaw_controlled"] = is_yaw_controlled(nav2["yaw_goal_tolerance"])
+
+    def _on_slam_params_response(self, future, names):
+        try:
+            resp = future.result()
+        except Exception:
+            return
+        if resp is None or not getattr(resp, "values", None) or self._run_config is None:
+            return
+        parsed = {n: self._extract_param_value(v) for n, v in zip(names, resp.values)}
+        if not any(v is not None for v in parsed.values()):
+            return
+        slam = dict(self._run_config.get("slam_params") or {})
+        for key in names:
+            if parsed.get(key) is not None:
+                slam[key] = parsed[key]
+        slam["source"] = "ros_runtime"
+        self._run_config["slam_params"] = slam
+
+    def _collect_runtime_topics(self):
+        try:
+            slip_pubs = int(self.count_publishers("/odom_slip_aware"))
+            slip_subs = int(self.count_subscribers("/odom_slip_aware"))
+            reloc_pubs = int(self.count_publishers("/localization/health"))
+        except Exception:
+            return None
+        return {
+            "odom_slip_aware_publishers": slip_pubs,
+            "odom_slip_aware_subscribers": slip_subs,
+            "odom_slip_aware_active": slip_pubs > 0 and slip_subs > 0,
+            "localization_health_publishers": reloc_pubs,
+            "localization_health_active": reloc_pubs > 0,
+        }
+
+    def _current_run_config(self):
+        base = getattr(self, "_run_config", None)
+        if base is None:
+            return None
+        cfg = dict(base)
+        topics = self._collect_runtime_topics()
+        if topics is not None:
+            cfg["runtime_topics"] = topics
+        cfg.update(
+            evaluate_config_flags(
+                use_ekf=cfg.get("USE_EKF"),
+                slip_aware=cfg.get("SLIP_AWARE"),
+                auto_reloc=cfg.get("AUTO_RELOC"),
+                slip_aware_effective_env=cfg.get("SLIP_AWARE_EFFECTIVE"),
+                runtime_topics=topics,
+            )
+        )
+        return cfg
+
+    def _arrival_snapshot(self):
+        odom = self._latest_odom or {}
+        # Two direct lookups composed (P0): a chain lookup of map->base_link resolves to an older,
+        # future-stamped map->odom than the direct one (Decomp_Residual > 0 after corrections).
+        map_odom, map_odom_stamp = self._lookup_transform_stamped(self.map_frame, "odom")
+        odom_pose, odom_stamp = self._lookup_transform_stamped("odom", self.robot_base_frame)
+        chain = None
+        if map_odom is None or odom_pose is None:
+            chain = self._lookup_frame_pose(self.robot_base_frame)
+        map_pose, tf_source = consistent_map_pose(map_odom, odom_pose, chain)
+        return make_snapshot(
+            map_pose,
+            map_odom,
+            odom.get("linear_mps"),
+            odom.get("angular_radps"),
+            ros_stamp=self.get_clock().now().nanoseconds * 1e-9,
+            wall_time=wall_time_iso(),
+            odom_pose=odom_pose,
+            map_odom_stamp_s=map_odom_stamp,
+            odom_stamp_s=odom_stamp,
+            tf_source=tf_source,
+        )
+
+    def _measure_arrival(self, continuation):
+        """Snapshot now, then again once /odom is still (or 3 s), and hand both to continuation."""
+        self._cancel_arrival_settle()
+        started = time.monotonic()
+        succ = self._arrival_snapshot()
+        mo = succ["map_odom"]
+        mo_tuple = None if mo is None else (mo["x"], mo["y"], mo["yaw"])
+        op = succ.get("odom_pose")
+        if op is not None:
+            p_odom_succ = (op["x"], op["y"], op["yaw"])
+        elif mo_tuple is not None and succ.get("pose") is not None:
+            sp = succ["pose"]
+            p_odom_succ = se2_compose(se2_inverse(mo_tuple), (sp["x"], sp["y"], sp["yaw"]))
+        else:
+            p_odom_succ = None
+        tf_drift = self._map_odom_history.drift_cm(started, reference=mo_tuple)
+        base_drift = self._map_odom_history.base_drift_cm(started, p_odom_succ, reference=mo_tuple)
+        corr_age = self._map_odom_history.last_correction_age_s(started)
+        detector = SettleDetector(started)
+        command_id = self._navigation_command["id"]
+
+        def tick():
+            if self._navigation_command is None or self._navigation_command["id"] != command_id:
+                self._cancel_arrival_settle()
+                return
+            now = time.monotonic()
+            odom = self._latest_odom or {}
+            fresh = self._last_odom is not None and now - self._last_odom < 0.5
+            result = detector.update(now, odom.get("linear_mps"), odom.get("angular_radps"), fresh=fresh)
+            if result is None and not self._cancel_requested:
+                return
+            self._cancel_arrival_settle()
+            if result != "settled":
+                self.get_logger().warning("Arrival measurement: robot not still before settle timeout")
+            tracker = getattr(self, "_recovery_tracker", None)
+            continuation(build_arrival(
+                succ,
+                self._arrival_snapshot(),
+                settle_s=detector.elapsed(now),
+                settle_timeout=result != "settled",
+                drift_2s_cm=tf_drift,
+                base_drift_2s_cm=base_drift,
+                run_config=self._current_run_config(),
+                recovery_reasons=tracker.summary() if tracker is not None else None,
+                last_map_odom_corr_age_s=corr_age,
+            ))
+
+        self._arrival_timer = self.create_timer(
+            0.05, tick, clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
+
+    def _cancel_arrival_settle(self):
+        timer = getattr(self, "_arrival_timer", None)
+        if timer is not None:
+            timer.cancel()
+            self.destroy_timer(timer)
+            self._arrival_timer = None
+
     def _post_navigation_terminal(
         self,
         command_id,
         state,
         error_code,
         error_message,
+        arrival=None,
     ):
         if getattr(self, "_home_seq", None) is not None and self._home_started is not None:
             self._navigation_feedback["navigation_time"] = self._home_elapsed()
@@ -1424,6 +1734,8 @@ class WebBridge(Node):
             "error_code": error_code,
             "error_message": error_message,
         }
+        if arrival is not None:
+            payload["arrival"] = arrival
         self._enqueue(
             "/api/ros/navigation/command/"
             f"{command_id}/status",
@@ -1438,6 +1750,7 @@ class WebBridge(Node):
         self._home_seq = None
         self._home_started = None
         self._cancel_home_settle()
+        self._cancel_arrival_settle()
         if getattr(self, "_home_reverse_timer", None) is not None:
             self._cancel_home_reverse()
             self._publish_home_twist(0.0, 0.0)

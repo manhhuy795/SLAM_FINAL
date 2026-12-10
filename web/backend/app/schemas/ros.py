@@ -1,7 +1,7 @@
 from math import isfinite
 from uuid import UUID
 from time import time
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -199,6 +199,8 @@ class NavigationStatusUpdate(BaseModel):
     error_code: int = Field(default=0, ge=0)
     error_message: str = ""
     cancel_requested: bool | None = None
+    # web_bridge arrival measurement (succ/settled snapshots, map->odom jump, run config).
+    arrival: dict[str, Any] | None = None
 
     @field_validator("distance_remaining")
     @classmethod
@@ -239,6 +241,44 @@ class NavBenchmarkRow(BaseModel):
     err_cm: float | None = None
     time_s: float | None = None
     recoveries: int = Field(default=0, ge=0, le=500)
+    # Arrival measurement (optional; older clients omit them).
+    wall_time: str | None = Field(default=None, max_length=40)
+    ros_stamp: float | None = None
+    target_yaw: float | None = None
+    succ_x: float | None = None
+    succ_y: float | None = None
+    succ_yaw: float | None = None
+    succ_err_cm: float | None = None
+    succ_v: float | None = None
+    settled_x: float | None = None
+    settled_y: float | None = None
+    settled_yaw: float | None = None
+    settled_err_cm: float | None = None
+    settle_s: float | None = None
+    settle_timeout: bool | None = None
+    map_odom_jump_cm: float | None = None
+    map_odom_jump_deg: float | None = None
+    map_odom_drift_2s_cm: float | None = None
+    map_odom_tf_jump_cm: float | None = None
+    map_odom_tf_jump_deg: float | None = None
+    map_odom_tf_drift_2s_cm: float | None = None
+    map_odom_base_jump_cm: float | None = None
+    map_odom_base_jump_deg: float | None = None
+    map_odom_base_drift_2s_cm: float | None = None
+    odom_travel_cm: float | None = None
+    decomp_residual_cm: float | None = None
+    yaw_controlled: bool | None = None
+    settled_yaw_err_deg: float | None = None
+    settle_yaw_change_deg: float | None = None
+    recovery_reasons: str | None = Field(default=None, max_length=240)
+    pose_source: str | None = Field(default=None, max_length=16)
+    gt_x: float | None = None
+    gt_y: float | None = None
+    # P0 TF timing at SUCCEEDED (optional; absent in runs before 2026-12-10).
+    map_odom_stamp_s: float | None = None
+    map_odom_stamp_lead_s: float | None = None
+    last_map_odom_corr_age_s: float | None = None
+    tf_pose_source: str | None = Field(default=None, max_length=16)
 
 
 class NavBenchmarkRequest(BaseModel):
@@ -247,3 +287,6 @@ class NavBenchmarkRequest(BaseModel):
     outcome: str = Field(default="COMPLETED", max_length=32)
     tolerance_cm: float = Field(default=6.0, gt=0.0, le=100.0)
     rows: list[NavBenchmarkRow] = Field(min_length=1, max_length=500)
+    started_at: str | None = Field(default=None, max_length=40)
+    ended_at: str | None = Field(default=None, max_length=40)
+    run_config: dict[str, Any] | None = None

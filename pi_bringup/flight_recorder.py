@@ -13,6 +13,8 @@ Records synchronized JSONL frames to inspect WHY the robot slowed, rotated, back
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 import json
 import math
 from pathlib import Path
@@ -56,6 +58,14 @@ class FlightRecorder(Node):
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         self._fp = self.out_path.open("a", encoding="utf-8", buffering=1)
         self._t0 = time.monotonic()
+        # Header: wall clock at t0, so tick/event "t" (s since t0) lines up with the
+        # benchmark CSV Wall_Time column.
+        self._write_record({
+            "type": "header",
+            "wall_time": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+            "t0_monotonic": round(self._t0, 3),
+            "frames": {"map_pose": "map->base_link", "map_odom": "map->odom"},
+        })
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -200,9 +210,9 @@ class FlightRecorder(Node):
                 "msg": msg.msg,
             })
 
-    def _lookup_map_pose(self):
+    def _lookup_map_pose(self, child="base_link"):
         try:
-            tf = self.tf_buffer.lookup_transform("map", "base_link", Time())
+            tf = self.tf_buffer.lookup_transform("map", child, Time())
             t = tf.transform.translation
             yaw = quat_to_yaw(tf.transform.rotation)
             return round(float(t.x), 3), round(float(t.y), 3), round(math.degrees(yaw), 1)
@@ -233,6 +243,7 @@ class FlightRecorder(Node):
             "type": "tick",
             "t": round(time.monotonic() - self._t0, 2),
             "map_pose": map_pose,
+            "map_odom": self._lookup_map_pose("odom"),
             "odom_vel": list(self.odom_vel),
             "cmd_nav": list(self.cmd_nav),
             "cmd_smooth": list(self.cmd_smooth),
