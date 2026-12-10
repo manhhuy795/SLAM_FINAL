@@ -38,7 +38,7 @@ RECOVERY_REASONS_MAX_LEN = 200
 
 HCM_TZ = timezone(timedelta(hours=7))  # Asia/Ho_Chi_Minh (fixed UTC+07:00, no DST)
 
-RUN_CONFIG_ENV = ("SLAM_MODE", "USE_EKF", "SLIP_AWARE", "SLIP_AWARE_EFFECTIVE", "AUTO_RELOC", "MAP_NAME")
+RUN_CONFIG_ENV = ("SLAM_MODE", "USE_EKF", "SLIP_AWARE", "SLIP_AWARE_EFFECTIVE", "AUTO_RELOC", "MAP_NAME", "EXTRA_PAYLOAD_KG")
 HASHED_CONFIGS = ("nav2_real.yaml", "slam_localization.yaml", "ekf.yaml")
 
 
