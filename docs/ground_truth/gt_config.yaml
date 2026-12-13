@@ -1,0 +1,30 @@
+# Ground truth bằng camera trên cao (tools/ground_truth_aruco.py). Đơn vị: mm.
+# Điền số đo thật rồi mới chạy script.
+
+marker_size_mm: 100        # cạnh ô đen đo được sau khi in (đo bằng thước)
+robot_marker_id: 10
+
+# Tâm marker robot so với tâm LiDAR (base_link), theo trục robot:
+#   dx > 0: marker nằm phía mũi; dy > 0: marker lệch sang TRÁI robot.
+robot_marker_offset_mm: [0, 0]
+
+# Chiều cao mặt marker so với sàn (chỉ để ghi lại; 4 marker góc phải kê cao đúng bằng số này).
+marker_height_mm: 0
+
+# Khoảng cách giữa TÂM các marker góc, đo bằng thước dây (đánh số 0-1-2-3 theo chiều kim
+# đồng hồ nhìn từ trên xuống). Đo cả 2 đường chéo (02, 13): script dùng chúng để dựng hình
+# và báo sai số khép kín.
+corner_distances_mm:
+  "01": 0
+  "12": 0
+  "23": 0
+  "30": 0
+  "02": 0
+  "13": 0
+
+# Hoặc nhập thẳng tọa độ tâm từng marker góc (xóa khối trên nếu dùng cách này):
+# corners_mm:
+#   0: [0, 0]
+#   1: [1800, 0]
+#   2: [1800, -1900]
+#   3: [0, -1900]
