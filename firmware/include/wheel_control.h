@@ -3,11 +3,45 @@
 #include <cstdint>
 #include <algorithm>
 
+// Production VEL reference ramp for one wheel. Proportional mode scales the base ramp by
+// |target| / max(|left|, |right|) so both wheels reach their targets at the same time and the
+// commanded differential (yaw rate) exists from the first sample. Equal targets (straight,
+// pure spin) keep the base ramp. Invalid base -> legacy 0.20 m/s^2. The scaled ramp never
+// drops below ROS_WHEEL_RAMP_FLOOR_MPS2 (the CFG RAMP minimum): at base 0.10 an inner 0.125
+// wheel would otherwise ramp at 0.052 m/s^2 and need 2.4 s, close to the 2 s stall guard.
+constexpr float ROS_WHEEL_RAMP_FLOOR_MPS2 = 0.10f;
+inline float rosWheelRampMps2(float target, float left, float right, float base, bool proportional) {
+  if (!std::isfinite(base) || base <= 0) base = 0.20f;
+  if (!proportional) return base;
+  const float peak = std::max(std::fabs(left), std::fabs(right));
+  if (!std::isfinite(peak) || peak <= 0.001f || !std::isfinite(target)) return base;
+  const float scaled = base * std::min(1.0f, std::fabs(target) / peak);
+  return std::max(std::min(base, ROS_WHEEL_RAMP_FLOOR_MPS2), scaled);
+}
+
 // PWM units are MKE's 0..255 command scale, never percent.
 struct WheelConfig {
   float kp = 65, ki = 35, kd = 0;
   float minimum = 70, maximum = 90, kv = 200;
 };
+// Breakaway assist (CFG BREAKAWAY, production smooth PI only). Flights 2026-12-12: a wheel mostly
+// starts to roll at 60..120 PWM and keeps rolling at 85..111, but the 120 PWM/s rise needs ~0.75 s to get
+// there and the PI then climbs only ~10 PWM/s. While a driven wheel stands:
+//  - START: rise quickly to START_PWM, then at 120 PWM/s again (8..18% of first motions were seen
+//    below 75 PWM, so an easy wheel can start during the fast part; it ends on the first moving sample);
+//  - KICK: add RATE PWM/s up to CAP (the NVS MAXPWM, 150 on the robot, also limits it).
+// Once it rolls (two samples, or one at half the target speed) keep KEEP of the output, at most the
+// hold PWM, in the integral, so the PI can take it back. Above target speed the PI alone unwinds
+// ~4 PWM/s, so what the assist added is also bled off, at BLEED when OVER above target.
+// MAX_MS bounds the push, because with a dead encoder a turning wheel also reads as standing. The
+// bare PI then takes over: keeping the hold PWM freed no stuck wheel in simulation and made a
+// dead-encoder runaway ~35% longer. Rolling gives push time back at LEAK, so twitches do not
+// renew it. A late sample (dt up to 0.2 s) raises the fast part by at most DT_MAX worth of PWM.
+// The stall latch keeps its own clock.
+constexpr float KICK_MOVING_MPS = 0.03f, KICK_START_PWM = 75, KICK_START_PWM_S = 400, KICK_DT_MAX = 0.06f;
+constexpr float KICK_DELAY_MS = 150, KICK_RATE_PWM_S = 100, KICK_MAX_MS = 1500, KICK_LEAK = 1.5f;
+constexpr float KICK_CAP_PWM = 190, KICK_KEEP = 0.85f, KICK_HOLD_DEFAULT_PWM = 115;
+constexpr float KICK_BLEED_PWM_S = 150, KICK_OVER = 0.3f;
 enum class WheelDecision : uint8_t {
   UNSAMPLED, PI_OUTPUT, ZERO_TARGET, REVERSAL, ENTER_RAW, ENTER_FILTERED, ENTER_PERSISTENT,
   COAST_HOLD, EXIT_HYSTERESIS, EXIT_ROLLING, EXIT_TRIAL, PI_HANDOFF, RECOVERY_WAIT, RECOVERY_STARTUP,
@@ -16,6 +50,9 @@ enum class WheelDecision : uint8_t {
 struct WheelControl {
   float integral = 0, measured = 0, previous = 0, output = 0;
   float reference = 0;
+  float kickPwm = 0, stuckMs = 0;  // breakaway assist: extra PWM, push time used
+  float holdExtra = 0;             // part of the integral added by the assist, not yet taken back
+  bool kickMoved = false;          // the previous sample was moving
   int direction = 0;
   bool reversing = false, overspeedCoast = false;
   // Enabled ONLY by the opt-in RIGHT P-only START60 experiment; reset on STOP.
@@ -81,7 +118,7 @@ struct WheelControl {
   float step(const WheelConfig &c, float target, float rawSpeed, int32_t ticks,
              float dt, uint32_t now, float filterMs, float slew, bool productionVel = false,
              float trialTrackingFf = -1, bool bumplessRestartHandoff = false,
-             bool smoothPi = false) {
+             bool smoothPi = false, float rampMps2 = 0.20f, float breakawayHoldPwm = 0) {
     feedforwardPwm = proportionalPwm = 0;
     lowerPwm = upperPwm = 0;
     measured += dt / (filterMs * 0.001f + dt) * (rawSpeed - measured);
@@ -91,6 +128,7 @@ struct WheelControl {
       decision = WheelDecision::ZERO_TARGET;
       integral = output = reference = 0; reversing = overspeedCoast = false;
       coastExcessMs = 0;
+      kickPwm = stuckMs = holdExtra = 0; kickMoved = false;
       coastRawAbove = false;
       resetTracking();
       trialRestartUsed = trialRestarting = false;
@@ -113,6 +151,7 @@ struct WheelControl {
       decision = WheelDecision::REVERSAL;
       // Ramp to zero, then hold STOP until motion decays; persistent motion faults outside.
       integral = reference = 0;
+      kickPwm = stuckMs = holdExtra = 0; kickMoved = false;
       output = std::copysign(std::max(0.0f, std::fabs(output) - slew * dt), output);
       previous = measured;
       driveSince = progressSince = 0; progressTicks = 0;
@@ -126,8 +165,8 @@ struct WheelControl {
     }
     direction = wanted;
     stoppedSince = 0;
-    // Ramp acceleration at0.20m/s^2; a lower target takes effect immediately.
-    reference = std::min(std::fabs(target), reference + 0.20f * dt);
+    // Ramp acceleration at rampMps2 (default 0.20 m/s^2); a lower target takes effect immediately.
+    reference = std::min(std::fabs(target), reference + rampMps2 * dt);
     // If the minimum feed-forward is too strong, remove drive instead of
     // keeping an excessive PWM command while the I-term slowly winds down.
     // Use hysteresis to avoid toggling at each 50 ms encoder sample.
@@ -319,14 +358,49 @@ struct WheelControl {
       if (unload)
         integral = std::max(-c.maximum, std::min(integral, upper-base));
     }
+    if (breakawayHoldPwm <= 0 || !productionVel || !smoothPi || piTrial) {
+      kickPwm = stuckMs = holdExtra = 0; kickMoved = false;
+    } else {
+      const bool moving = rawForwardSpeed >= std::min(KICK_MOVING_MPS, 0.5f * std::fabs(target));
+      const bool rolling = moving && (kickMoved || rawForwardSpeed >= 0.5f * std::fabs(target));
+      kickMoved = moving;
+      if (!moving) {
+        stuckMs = std::min(stuckMs + dt * 1000, KICK_MAX_MS + 1);
+        allowedRise = std::max(allowedRise,
+          std::min(std::fabs(output) + std::min(slew, KICK_START_PWM_S) * std::min(dt, KICK_DT_MAX), KICK_START_PWM));
+        if (stuckMs >= KICK_DELAY_MS && stuckMs <= KICK_MAX_MS)
+          kickPwm = std::min(kickPwm + KICK_RATE_PWM_S * dt,
+                             std::max(0.0f, std::min(c.maximum, KICK_CAP_PWM) - base - integral));
+        else if (stuckMs > KICK_MAX_MS) kickPwm = 0;
+      } else if (!rolling) {
+        allowedRise = std::fabs(output);  // first moving sample: wait for the second one
+      }
+      if (kickPwm > 0 && rolling) {
+        const float held = std::min(c.maximum,
+          std::max(integral, std::min(KICK_KEEP * std::fabs(output), breakawayHoldPwm) - base));
+        holdExtra += held - integral;
+        integral = held;
+        kickPwm = 0;
+      }
+      if (rolling) {
+        stuckMs = std::max(0.0f, stuckMs - KICK_LEAK * dt * 1000);
+        const float over = std::min(1.0f, (rawForwardSpeed / std::fabs(target) - 1) / KICK_OVER);
+        const float cut = std::min(holdExtra, KICK_BLEED_PWM_S * std::max(0.0f, over) * dt);
+        integral -= cut;
+        holdExtra -= cut;
+      }
+    }
     const float candidate = std::max(-c.maximum, std::min(c.maximum, integral + c.ki * error * dt));
     const float raw = base + candidate;
     // Store integral in PWM units; allow negative correction below the breakaway feed-forward.
     const bool pushesLimit = (raw > upper && error > 0) || (raw < lower && error < 0);
-    if (!handoff && !pushesLimit && (piTrial || !(error > 0 &&
-        (holdRise || std::fabs(output) + rise < std::min(c.maximum, std::max(0.0f, raw))))))
+    if (!handoff && !pushesLimit && kickPwm <= 0 && (piTrial || !(error > 0 &&
+        (holdRise || std::fabs(output) + rise < std::min(c.maximum, std::max(0.0f, raw)))))) {
+      // What the PI takes back by itself must not be bled off a second time.
+      holdExtra = std::max(0.0f, holdExtra - std::max(0.0f, integral - candidate));
       integral = candidate;
-    float desired = std::max(lower, std::min(upper, base + integral));
+    }
+    float desired = std::max(lower, std::min(upper, base + integral + kickPwm));
     // On the opt-in early release only, RAW is already below 0.8*target while
     // the filtered estimate still reads high. Apply the configured test floor
     // (PWM40) immediately, even if stale filtered error requests PWM<40.

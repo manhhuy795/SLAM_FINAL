@@ -83,6 +83,14 @@ bool configureRos(const char *key, const char *txt) {
   else if (!strcmp(key, "SMOOTH_PI") && (v == 0 || v == 1)) {
     if (!prefsOK || prefs.putBool("smooth_pi", v == 1) != sizeof(bool)) return false;
     smoothPiEnabled = v == 1;
+    if (!smoothPiEnabled) rosBreakawayHoldPwm = 0;  // needs smooth PI: must not return by itself later
+  } else if (!strcmp(key, "RAMP") && v >= ROS2_RAMP_MIN_MPS2 && v <= ROS2_RAMP_MAX_MPS2) {
+    rosRampMps2 = v;  // RAM only: every reboot returns to ROS2_RAMP_DEFAULT_MPS2.
+  } else if (!strcmp(key, "RAMP_PROP") && (v == 0 || v == 1)) {
+    rosRampProportional = v == 1;  // RAM only.
+  } else if (!strcmp(key, "BREAKAWAY") && (v == 0 || (smoothPiEnabled && (v == 1 || (v >= 80 && v <= 150))))) {
+    // RAM only. 0 = off, 1 = on, 80..150 = on with this hold PWM. Without smooth PI it would do nothing.
+    rosBreakawayHoldPwm = v == 1 ? KICK_HOLD_DEFAULT_PWM : v;
   } else if (!strcmp(key, "YAW_SIGN") && (v == 1 || v == -1)) {
     if (!prefsOK || prefs.putInt("yws", (int)v) != sizeof(int)) return false;
     yawSign = (int)v;

@@ -82,6 +82,14 @@ constexpr uint32_t ROS2_REVERSAL_STOP_MS = 1200;
 // A fresh command must never trigger a wheel-stall fault before this age.
 constexpr uint32_t ROS2_STALL_STARTUP_GUARD_MS = 2000;
 constexpr uint32_t ROS2_OVERSPEED_CONFIRM_MS = 180;
+// Production VEL wheel reference ramp. Boot default = legacy 0.20 m/s^2, same for both wheels.
+// The host opts in at connect (RAM only, never NVS): CFG,RAMP,<m/s^2> and CFG,RAMP_PROP,1.
+// RAMP_PROP scales each wheel's ramp by |target|/max(|L|,|R|) so both wheels reach their
+// targets together: with equal ramps a 0.125/0.24 curve ran straight for the first 0.6 s
+// (flight 2026-12-11 21:27: commanded |w| 0.8-1.0 executed ~0 while driving).
+constexpr float ROS2_RAMP_DEFAULT_MPS2 = 0.20f;
+constexpr float ROS2_RAMP_MIN_MPS2 = 0.10f;
+constexpr float ROS2_RAMP_MAX_MPS2 = 0.40f;  // 0.60 lagged on the plant sim
 constexpr uint32_t ROS2_BENCH_MAX_MS = 1000;
 constexpr uint32_t ROS2_BENCH_MIN_MS = 200;
 constexpr int ROS2_BENCH_MAX_PWM = 210; // Capability ceiling; each wheel still defaults to MAXPWM90.
@@ -443,6 +451,9 @@ extern bool rosEStop, rosMotionActive;
 extern uint32_t rosLastVelocityMs, rosLastMotorMs, rosLastEncoderMs;
 extern uint32_t rosBootId, rosEncoderSeq;
 extern float rosLeftMps, rosRightMps;
+extern float rosRampMps2;
+extern bool rosRampProportional;
+extern float rosBreakawayHoldPwm;  // CFG,BREAKAWAY: RAM only, 0 = off (boot default)
 extern char rosLine[96];
 extern size_t rosLineUsed;
 extern bool rosDiscardLine;

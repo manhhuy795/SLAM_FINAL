@@ -1194,7 +1194,8 @@ int main() {
   for(const char *bad : {"FAULT_ACK,50,RIGHT_OVERSPEED","FAULT_ACK,50","FAULT_ACK,50,PROFILE_NOT_STARTED,extra"}) {
     fresh();rosFaultStop("PROFILE_NOT_STARTED");
     command(bad,CommandPort::PiUart);
-    assert(!faultAck.active && !strcmp(rosFault,"PROFILE_NOT_STARTED") && strstr(rosPendingReply,"FAULT_ACK_ARGUMENT"));
+    assert(!faultAck.active && !strcmp(rosFault,"PROFILE_NOT_STARTED") &&
+           strstr(rosPendingReply,!strcmp(bad,"FAULT_ACK,50,RIGHT_OVERSPEED")?"FAULT_ACK_FAULT_MISMATCH":"FAULT_ACK_ARGUMENT"));
   }
   resetEncoderStats(false);resetEncoderStats(true);
   // Real RX fragmentation, read-only GET during observation, and millis wrap.
@@ -1883,7 +1884,7 @@ int main() {
     const std::string fault=right?"RIGHT_WHEEL_STALL":"LEFT_WHEEL_STALL";
     assert(command(vel,CommandPort::PiUart));
     runRosMotorAndWatchdog();
-    for (unsigned age=50; age<=3500 && !rosEStop; age+=50) {
+    for (unsigned age=50; age<=ROS2_STALL_MS+1500 && !rosEStop; age+=50) {
       hostMs=1000+age;
       assert(command(vel,CommandPort::PiUart));
       runRosMotorAndWatchdog();
@@ -1981,7 +1982,7 @@ int main() {
       assert(command(vel,CommandPort::PiUart));runRosMotorAndWatchdog();
       assert(!wheels[0].tracking && !wheels[1].tracking);
     }
-    for (int i=0;i<60 && !rosEStop;++i) {
+    for (int i=0;i<(int)(ROS2_STALL_MS/50)+30 && !rosEStop;++i) {
       hostMs+=50;
       assert(command(vel,CommandPort::PiUart));runRosMotorAndWatchdog();
       assert(!wheels[0].tracking && !wheels[1].tracking);
@@ -2053,8 +2054,8 @@ int main() {
              wheels[0].decision==WheelDecision::RECOVERY_STARTUP && mkeLastPwm[0]==6*direction);
       sample(0,vel);
       assert(mkeLastPwm[0]==12*direction && !wheels[0].tracking);
-      while (hostMs-lastProgress<=1250 && !rosEStop) sample(0,vel);
-      assert(rosEStop && hostMs-lastProgress==1250 && !strcmp(rosFault,"LEFT_WHEEL_STALL"));
+      while (hostMs-lastProgress<=ROS2_STALL_MS+50 && !rosEStop) sample(0,vel);
+      assert(rosEStop && hostMs-lastProgress==ROS2_STALL_MS+50 && !strcmp(rosFault,"LEFT_WHEEL_STALL"));
     }
     assert(command("STOP,4",CommandPort::PiUart) && stopSent && !stopError);
   }
@@ -4755,7 +4756,7 @@ int main() {
     // Encoder loss while tracking below MINPWM must still trip the wheel stall guard.
     const int lostSide=direction>0?0:1;
     assert(std::abs(mkeLastPwm[lostSide])<control.wheel[lostSide].minimum);
-    for (int i=0;i<42 && !rosEStop;++i) {
+    for (int i=0;i<(int)(ROS2_STALL_MS/50)+2 && !rosEStop;++i) {
       hostMs+=50;
       if (lostSide==0) rawR-=direction*18;
       else rawL+=direction*18;
@@ -4943,6 +4944,10 @@ class MotorDiagTest(unittest.TestCase):
             # Preserve the calibration of archived encoder replays and original fixture trajectories.
             globals_ = globals_.replace("constexpr bool FLOOR_TRIAL_APPROVED", "bool FLOOR_TRIAL_APPROVED")
             globals_ = re.sub(r"(constexpr float WHEEL_CPR\[2\] = )\{[^}]+\}", r"\g<1>{937.0f, 937.0f}", globals_)
+            # These trajectories and 3 s USB trials were written for a 1.2 s stall latch. The production
+            # 3 s latch is covered by the calibrated suite; with it a 3 s USB PID_TEST ends before it trips.
+            globals_, replaced = re.subn(r"(constexpr uint32_t ROS2_STALL_MS = )\d+", r"\g<1>1200", globals_)
+            assert replaced == 1
         names = (*ENCODER_FUNCTIONS, "probe", "appendStartTrace", "beginStartTrace", "stopMotors", "writeMkeChannels", "resetRosPid", "captureUsbPidSample", "rosStop", "rosFaultStop",
                  "parseRosUint32", "parseRosFloat", "checkReplyTimeout", "promoteReply", "queueRosReply", "serviceUsbTx", "queueUsbResult", "rejectUsbTest",
                  "validControl", "loadableControl", "configureRos", "faultAckReply", "faultAckGuard", "faultAckVin", "serviceFaultAck", "beginGroundTrial", "executeRosLine", "handleRosLine", "rosLineHasCommandPrefix", "pollRosSerial", "pollUsbSerial", "runMotorDiag", "runRosBench", "wheelPid", "groundWritePwm", "groundStartupVin", "serviceGroundTest", "serviceFloorProbe", "runRosMotorAndWatchdog")
@@ -4975,6 +4980,80 @@ class MotorDiagTest(unittest.TestCase):
 
     def test_calibrated_cpr_odometry_replay_and_motor_safety(self):
         self.run_firmware_suite(historical=False)
+
+    def test_ros_wheel_ramp_cfg_is_ram_only_and_reaches_wheel_pid(self):
+        # Own body: keeps this check independent of the shared HARNESS main.
+        self.run_firmware_suite(historical=False, body=r'''
+int main() {
+  fresh();
+  rosRampMps2=ROS2_RAMP_DEFAULT_MPS2; rosRampProportional=false;
+  rosEStop=true; rosMotionActive=false;
+  // CFG: RAM only (accepted even when NVS fails, writes nothing), bounded, ESTOP-only.
+  prefs.fail=true;
+  const size_t nvsWrites=prefs.writes, nvsOther=prefs.otherWrites;
+  assert(configureRos("RAMP","0.40") && std::fabs(rosRampMps2-.40f)<1e-6f);
+  assert(configureRos("RAMP_PROP","1") && rosRampProportional);
+  assert(!configureRos("RAMP","0.09") && !configureRos("RAMP","0.41") && !configureRos("RAMP","nan"));
+  assert(!configureRos("RAMP_PROP","2") && std::fabs(rosRampMps2-.40f)<1e-6f && rosRampProportional);
+  rosEStop=false;assert(!configureRos("RAMP","0.30"));rosEStop=true;
+  rosMotionActive=true;assert(!configureRos("RAMP_PROP","0"));rosMotionActive=false;
+  assert(prefs.writes==nvsWrites && prefs.otherWrites==nvsOther);
+  prefs.fail=false;
+  // Production VEL: wheelPid ramps each wheel at base*|target|/max(|L|,|R|).
+  rosLeftMps=.125f; rosRightMps=.24f;
+  wheels[0]=WheelControl{}; wheels[1]=WheelControl{};
+  pidDelta[0]=pidDelta[1]=0;
+  for (uint32_t k=1;k<=4;++k) {
+    wheelPid(0,.125f,0,.05f,1000+50*k);
+    wheelPid(1,.24f,0,.05f,1000+50*k);
+    assert(std::fabs(wheels[0].reference-k*.05f*.40f*.125f/.24f)<1e-5f);
+    assert(std::fabs(wheels[1].reference-k*.05f*.40f)<1e-5f);
+  }
+  // Bench keeps the legacy 0.20 ramp whatever the CFG says.
+  bench.active=true; wheels[0]=WheelControl{};
+  wheelPid(0,.125f,0,.05f,2000);
+  assert(std::fabs(wheels[0].reference-.05f*.20f)<1e-6f);
+  bench.active=false;
+  // Rollback values restore the legacy behaviour.
+  assert(configureRos("RAMP","0.20") && configureRos("RAMP_PROP","0") && !rosRampProportional);
+  wheels[0]=WheelControl{};
+  wheelPid(0,.125f,0,.05f,3000);
+  assert(std::fabs(wheels[0].reference-.05f*.20f)<1e-6f);
+  std::puts("PASS ros wheel ramp cfg");
+}
+''')
+
+    def test_breakaway_assist_cfg_is_ram_only_and_reaches_wheel_pid(self):
+        self.run_firmware_suite(historical=False, body=r'''
+int main() {
+  fresh();
+  rosEStop=true; rosMotionActive=false; rosBreakawayHoldPwm=0; smoothPiEnabled=false;
+  prefs.fail=true;
+  const size_t nvsWrites=prefs.writes, nvsOther=prefs.otherWrites;
+  // 1 is refused without smooth PI (it would do nothing); 0 is always accepted.
+  assert(!configureRos("BREAKAWAY","1") && !configureRos("BREAKAWAY","110") && rosBreakawayHoldPwm==0);
+  assert(configureRos("BREAKAWAY","0"));
+  smoothPiEnabled=true;
+  assert(configureRos("BREAKAWAY","110") && rosBreakawayHoldPwm==110);
+  assert(configureRos("BREAKAWAY","1") && rosBreakawayHoldPwm==KICK_HOLD_DEFAULT_PWM);
+  assert(!configureRos("BREAKAWAY","2") && !configureRos("BREAKAWAY","79") && !configureRos("BREAKAWAY","151"));
+  rosEStop=false;assert(!configureRos("BREAKAWAY","0") && rosBreakawayHoldPwm==KICK_HOLD_DEFAULT_PWM);rosEStop=true;
+  assert(prefs.writes==nvsWrites && prefs.otherWrites==nvsOther);
+  prefs.fail=false;
+  pidDelta[0]=0;
+  auto push=[](){
+    wheels[0]=WheelControl{};float peak=0;
+    for (uint32_t k=1;k<=8;++k) {wheelPid(0,.125f,0,.05f,1000+50*k);peak=std::max(peak,wheels[0].stuckMs);}
+    return peak;
+  };
+  assert(push()>0);
+  bench.active=true;assert(push()==0);bench.active=false;  // bench trials never get the push
+  assert(configureRos("BREAKAWAY","0") && push()==0);
+  // Turning smooth PI off also forgets the level, so it cannot return by itself.
+  assert(configureRos("BREAKAWAY","110") && configureRos("SMOOTH_PI","0") && rosBreakawayHoldPwm==0);
+  std::puts("PASS breakaway cfg");
+}
+''')
 
     def test_ota_maintenance_interlock_and_network_failures(self):
         self.run_firmware_suite(historical=False, body=r'''

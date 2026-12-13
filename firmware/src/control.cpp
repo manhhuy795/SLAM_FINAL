@@ -167,7 +167,11 @@ float wheelPid(int i, float target, float measured, float dt, uint32_t now) {
   const bool prodVel = !bench.active && !calVel.active();
   return wheels[i].step(control.wheel[i], target, measured, pidDelta[i], dt,
                         now, control.filterMs, control.slew, prodVel, -1, false,
-                        prodVel && smoothPiEnabled);
+                        prodVel && smoothPiEnabled,
+                        prodVel ? rosWheelRampMps2(target, rosLeftMps, rosRightMps,
+                                                   rosRampMps2, rosRampProportional)
+                                : ROS2_RAMP_DEFAULT_MPS2,
+                        prodVel ? rosBreakawayHoldPwm : 0);
 }
 
 void runRosMotorAndWatchdog() {
