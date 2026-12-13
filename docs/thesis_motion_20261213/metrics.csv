@@ -1,0 +1,22 @@
+metric,Không tải,"Tải 1,3 kg"
+legs,78,78
+succeeded,78,78
+mean_err_cm,3.114,2.978
+median_err_cm,2.935,3.055
+p95_err_cm,5.523,5.613
+max_err_cm,6.04,6.75
+within_6cm_pct,98.718,97.436
+within_3cm_pct,51.282,48.718
+mean_time_s,11.874,12.789
+recoveries,6,2
+legs_with_recovery,2,1
+lap1_mean_err_cm,2.855,3.081
+lap2_mean_err_cm,3.502,2.843
+lap3_mean_err_cm,2.984,3.01
+both_stopped_pct,7.374,6.668
+one_stopped_pct,19.006,18.469
+longest_stall_s,1.56,1.6
+vin_start_v,12.173,12.173
+vin_end_v,12.032,12.022
+firmware_faults,0,0
+lidar_residual_deg,1.818,-3.249
