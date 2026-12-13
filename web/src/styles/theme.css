@@ -348,6 +348,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .slam-status-item--stale { border-color: transparent; background: var(--warn-tint); color: var(--warn); }
 .slam-status-item--stale .slam-status-dot { background: var(--warn); }
 .slam-status-item--offline .slam-status-dot { background: var(--bad); }
+.slam-status-alert {
+  order: 99; flex-basis: 100%; margin: 4px 0 0; padding: 8px 12px;
+  border-radius: var(--radius-l); background: var(--bad-tint); color: var(--bad);
+  font-size: 13px; font-weight: 600; line-height: 1.45;
+}
 
 .slam-status-details { margin-left: auto; font-size: 13px; position: relative; }
 .slam-status-details summary { cursor: pointer; color: var(--brand-ink); font-weight: 600; list-style: none; padding: 4px 2px; }

@@ -23,6 +23,7 @@ from slam_cv_recognizer import SLAMCVRecognizer
 from app.services.tray_config import (
     evaluate_tray_framing,
     get_tray_config,
+    ignored_by_regions,
     rotate_bgr_image,
 )
 
@@ -50,7 +51,13 @@ def _decode_rgb(image_bytes: bytes) -> Image.Image:
         raise ValueError(f"Invalid image: {exc}") from exc
 
 
-def predict_image(image_bytes: bytes, rotate_deg: int | None = None) -> dict[str, Any]:
+def predict_image(
+    image_bytes: bytes,
+    rotate_deg: int | None = None,
+    apply_ignore_regions: bool = False,
+) -> dict[str, Any]:
+    """apply_ignore_regions: drop fixed clutter (tray_config IGNORE_REGIONS, e.g. the camera
+    mount post). Only valid for frames from the robot's own tray camera."""
     cfg = get_tray_config()
     rgb_image = _decode_rgb(image_bytes)
     bgr_image = cv2.cvtColor(np.asarray(rgb_image), cv2.COLOR_RGB2BGR)
@@ -64,8 +71,13 @@ def predict_image(image_bytes: bytes, rotate_deg: int | None = None) -> dict[str
     elapsed_ms = round((time.perf_counter() - start) * 1000, 2)
 
     detected_objects: list[dict[str, Any]] = []
+    ignored_objects: list[dict[str, Any]] = []
     for det in raw_dets:
         bbox = [int(v) for v in det["bbox"]]
+        if apply_ignore_regions and ignored_by_regions(bbox, img_w, img_h, cfg):
+            # fixed clutter such as the camera mount post: never counted or dispatched
+            ignored_objects.append({"class_name": det["class_name"], "bbox_xyxy": bbox})
+            continue
         conf = float(det.get("confidence", 0.0))
         conf_pct = round(conf * 100.0, 2)
         cls_name = det["class_name"]
@@ -82,6 +94,7 @@ def predict_image(image_bytes: bytes, rotate_deg: int | None = None) -> dict[str
         })
 
     framing = evaluate_tray_framing(detected_objects, img_w, img_h, cfg)
+    framing["ignored_objects"] = ignored_objects
     counts = dict(Counter(obj["class_name"] for obj in detected_objects))
 
     if len(detected_objects) >= 2:

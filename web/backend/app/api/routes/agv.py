@@ -19,6 +19,7 @@ from app.models.robot_status import RobotStatus
 from app.models.operator import Operator
 from app.services.agv_runtime import COMMANDS, agv_runtime, status_from_firmware
 from app.services.realtime import queue_broadcast
+from app.api.routes.agv_iot import push_esp32_agv_command
 from app.services.agv_mission_adapter import agv_mission_adapter
 from app.services.agv_mission_store import AgvMissionConflict
 from app.api.routes.tasks import publish_agv_callback_updates
@@ -181,6 +182,9 @@ def queue_agv_command(robot_code: str, request: CommandRequest,
         result = agv_runtime.command(robot_code, cmd)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
+    from app.services.fleet_coordinator import fleet_coordinator
+    fleet_coordinator.note_external_agv_cmd_id(result["cmd_id"])
+    background_tasks.add_task(push_esp32_agv_command, result)
     queue_broadcast(background_tasks, "AGV_TELEMETRY_UPDATED",
                     agv_runtime.get(robot_code, _commands_enabled()))
     return result

@@ -6,8 +6,6 @@
 TRAY_WIDTH_CM: 25.0       # tầng 3, chiều trái–phải robot, trùng cạnh dài ảnh
 TRAY_DEPTH_CM: 21.0       # tầng 3, chiều trước–sau robot
 LOWER_TIERS_CM: 20.0      # tầng 1–2 vẫn giữ 20 × 20 cm
-ZONE_WIDTH_CM: 21.0       # khung đỏ vùng đặt hàng
-ZONE_DEPTH_CM: 14.0
 CAMERA_HEIGHT_CM: 24.0    # khoảng cách ống kính → mặt khay
 VIEW_WIDTH_CM: 33.0       # vùng camera thấy ở mặt khay (chỉnh sau khi đo thước)
 VIEW_DEPTH_CM: 18.5
@@ -18,3 +16,12 @@ MIN_ITEM_GAP_CM: 2.0
 CAMERA_ROTATE: 0          # 0 / 90 / 180 / 270 độ, áp dụng ngay sau khi giải mã frame
 CAPTURE_SETTLE_SEC: 0.5   # độ trễ chờ robot đứng yên hẳn trước khi chụp
 CAPTURE_FLUSH_FRAMES: 3   # số frame bỏ đầu buffer để không lấy frame cũ
+
+# Vùng ảnh luôn bỏ qua: vật cố định trên robot (chân trụ giá camera & dải nền gạch ngoài mép trái khay)
+# không phải hàng hóa. Mỗi vùng là [x1, y1, x2, y2] theo tỉ lệ khung hình 0–1 (gốc góc trên-trái, ảnh ĐÃ xoay
+# theo CAMERA_ROTATE). Vật bị loại khi >= IGNORE_MIN_OVERLAP diện tích khung bao nằm trong một vùng.
+# Đo lại nếu dời camera: toàn bộ dải ngoài mép trái khay trắng nằm trong x 0.00–0.21, y 0.00–1.00
+# (gồm sàn gạch phía trên y 0.00–0.12, chân trụ đen y 0.11–0.53 và sàn gạch phía dưới y 0.53–1.00).
+IGNORE_REGIONS:
+  - [0.00, 0.00, 0.21, 1.00]   # toàn bộ dải ngoài mép trái khay (chân trụ giá camera + sàn gạch)
+IGNORE_MIN_OVERLAP: 0.6

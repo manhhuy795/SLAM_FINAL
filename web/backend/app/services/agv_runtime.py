@@ -14,9 +14,12 @@ COMMANDS = {
     "stop": "STOP",
     "test_forward": "TEST_FORWARD",
     "reset_odom": "RESET_ODOM",
+    "reset_energy": "RESET_ENERGY",
     "calibrate_gyro": "CALIBRATE_GYRO",
     "mission_next": "MISSION:NEXT",
+    "mission_prev": "MISSION:PREV",
     "auto_loop_on": "AUTO_LOOP:ON",
+    "auto_loop_reverse": "AUTO_LOOP:REVERSE",
     "auto_loop_off": "AUTO_LOOP:OFF",
     "turn_left_90": "TURN_LEFT_90",
     "turn_right_90": "TURN_RIGHT_90",
@@ -74,6 +77,8 @@ class AgvRuntime:
             entry["last_seen"] = now
             entry["last_seen_wall"] = time()
             entry["last_ack_id"] = data["ack_id"]
+            if 0 < data["ack_id"] < 2_000_000_000 and data["ack_id"] > entry["next_id"]:
+                entry["next_id"] = data["ack_id"]
 
             trail = entry["trail"]
             point = [round(data["x"], 3), round(data["y"], 3)]
@@ -136,12 +141,23 @@ class AgvRuntime:
             self._expire(entry, now)
             seen = entry["last_seen"]
             age = None if seen is None else round((now - seen) * 1000)
+            telem = entry["telemetry"]
+            map_id = telem.get("map_id") if isinstance(telem, dict) else None
+            is_arena = map_id == "WAREHOUSE_ROUNDED_1455_1625"
+            map_info = {
+                "width": 1.455 if is_arena else MAP_WIDTH_M,
+                "height": 1.625 if is_arena else MAP_HEIGHT_M,
+                "frame_id": "agv_line_local",
+                "x_right": True,
+                "y_down": not is_arena,
+                "map_id": map_id or "LEGACY_ABCD",
+            }
             return {
                 "robot_code": code,
                 "connected": age is not None and age <= ONLINE_TIMEOUT_SEC * 1000,
                 "last_seen_age_ms": age,
                 "last_seen_ts": entry["last_seen_wall"],
-                "telemetry": dict(entry["telemetry"]) if entry["telemetry"] else None,
+                "telemetry": dict(telem) if telem else None,
                 "trail": list(entry["trail"]),
                 "pending_command": (
                     {"id": entry["pending"]["id"], "cmd": entry["pending"]["cmd"]}
@@ -151,8 +167,7 @@ class AgvRuntime:
                 "last_command": entry["last_command"],
                 "command_status": entry["command_status"],
                 "commands_enabled": commands_enabled,
-                "map": {"width": MAP_WIDTH_M, "height": MAP_HEIGHT_M,
-                        "frame_id": "agv_line_local", "x_right": True, "y_down": True},
+                "map": map_info,
             }
 
     def logs(self, code, limit=200):

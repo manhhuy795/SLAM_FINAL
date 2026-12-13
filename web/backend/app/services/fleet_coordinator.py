@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.agv_iot_protocol import evaluate_battery_pct
 from app.services.navigation import navigation_state
 from app.services.ros_state import ros_state
 
@@ -65,6 +66,19 @@ def amr_to_map_coords(x: float, y: float, yaw_deg: float = 0.0) -> Tuple[float, 
     my = AMR_TO_AGV_MAP_Y[0] * x + AMR_TO_AGV_MAP_Y[1] * y + AMR_TO_AGV_MAP_Y[2]
     myaw = (yaw_deg + AMR_TO_AGV_YAW_OFFSET_DEG) % 360.0
     return round(mx, 3), round(my, 3), round(myaw, 1)
+
+
+def agv_to_amr_map_coords(mx: float, my: float, yaw_deg: float = 90.0) -> Tuple[float, float, float]:
+    """Inverse 2D affine transform: AGV arena (m, deg) -> AMR ROS `map` (m, rad)."""
+    a11, a12, b1 = AMR_TO_AGV_MAP_X
+    a21, a22, b2 = AMR_TO_AGV_MAP_Y
+    det = a11 * a22 - a12 * a21
+    dx = float(mx) - b1
+    dy = float(my) - b2
+    rx = (a22 * dx - a12 * dy) / det
+    ry = (-a21 * dx + a11 * dy) / det
+    ryaw = math.radians(float(yaw_deg) - AMR_TO_AGV_YAW_OFFSET_DEG)
+    return round(rx, 3), round(ry, 3), round(ryaw, 4)
 
 
 def _infer_nearest_amr_station(x: float, y: float, threshold_m: float = 0.22) -> str:
@@ -156,6 +170,15 @@ class FleetCoordinator:
             )
         )
 
+        voltage = round(float(t.get("voltage", 0.0) or 0.0), 2)
+        battery_pct = evaluate_battery_pct(
+            voltage,
+            bat_cells=t.get("bat_cells"),
+            explicit_pct=t.get("battery_pct"),
+        )
+        agv_yaw = float(t.get("yaw", 90.0) if t.get("yaw") is not None else 90.0)
+        amr_map_x, amr_map_y, amr_map_yaw = agv_to_amr_map_coords(agv_x, agv_y, agv_yaw)
+
         return {
             "robot_id": str(t.get("robot_id") or self.agv_id),
             "connected": connected,
@@ -164,11 +187,21 @@ class FleetCoordinator:
             "in_center": in_center,
             "station": station if connected else "",
             "target_station": target_station if connected else "",
+            "leg": str(t.get("leg", "") or "") if connected else "",
             "occupied_stations": occupied,
             "x": round(agv_x, 3),
             "y": round(agv_y, 3),
-            "voltage": round(float(t.get("voltage", 0.0) or 0.0), 2),
-            "battery_pct": round(float(t.get("battery_pct", 0.0) or 0.0), 1),
+            "yaw": round(agv_yaw, 1),
+            "amr_map_x": amr_map_x,
+            "amr_map_y": amr_map_y,
+            "amr_map_yaw": amr_map_yaw,
+            "speed": round(float(t.get("speed", 0.0) or 0.0), 1),
+            "voltage": voltage,
+            "current": round(float(t.get("current", 0.0) or 0.0), 3),
+            "power": round(float(t.get("power", 0.0) or 0.0), 2),
+            "energy_mah": round(float(t.get("energy_mah", 0.0) or 0.0), 1),
+            "battery_pct": battery_pct,
+            "fw_ver": str(t.get("fw_ver", "") or ""),
         }
 
     def get_amr_summary(self) -> Dict[str, Any]:
@@ -246,13 +279,24 @@ class FleetCoordinator:
         self.yielding_for_agv = False
         self.yield_resume_station = ""
 
+    def note_external_agv_cmd_id(self, cmd_id: int) -> None:
+        """Keep command sequence monotonic when commands are queued via /api/agv/*/command."""
+        with self._lock:
+            cid = int(cmd_id or 0)
+            if 0 < cid < 2_000_000_000 and cid > self._agv_cmd_seq:
+                self._agv_cmd_seq = cid
+
     def _queue_agv_cmd(self, cmd: str, station: str = "", reason: str = "") -> Dict[str, Any]:
-        now_ms = int(time.time() * 1000)
-        self._agv_cmd_seq = max(self._agv_cmd_seq + 1, now_ms)
+        # Keep cmd_id strictly within signed 32-bit int range for ESP32-S3 firmware
+        # (net_telemetry.cpp parses cmd_id into `int` and accepts incomingId > lastAckId or incomingId == 1).
+        self._agv_cmd_seq += 1
+        if self._agv_cmd_seq >= 2_000_000_000:
+            self._agv_cmd_seq = 1
         pkt = {
             "cmd_id": self._agv_cmd_seq,
             "cmd": cmd,
             "station": station,
+            "route": "",
             "reason": reason,
             "ts": round(time.time(), 3),
         }
@@ -403,7 +447,12 @@ class FleetCoordinator:
         with self._lock:
             self.agv_last_seen = time.time()
             self.agv_telemetry = dict(payload)
-            ack_id = int(payload.get("ack_cmd_id", 0) or 0)
+            raw_ack = payload.get("ack_cmd_id")
+            if raw_ack is None:
+                raw_ack = payload.get("ack_id", 0)
+            ack_id = int(raw_ack or 0)
+            if 0 < ack_id < 2_000_000_000 and ack_id > self._agv_cmd_seq:
+                self._agv_cmd_seq = ack_id
             if ack_id > 0 and self.pending_agv_command and int(self.pending_agv_command.get("cmd_id", 0)) <= ack_id:
                 self.pending_agv_command = None
             effects = self._evaluate_safety()
@@ -507,6 +556,24 @@ class FleetCoordinator:
             if act == "start":
                 cmd = self._queue_agv_cmd("START", reason="operator_start")
                 return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
+
+            direct_cmds = {
+                "reset_odom": ("RESET_ODOM", "Đã gửi lệnh đặt lại Odometry AGV_Ver2"),
+                "calibrate_gyro": ("CALIBRATE_GYRO", "Đã gửi lệnh hiệu chuẩn Gyro AGV_Ver2"),
+                "reset_energy": ("RESET_ENERGY", "Đã gửi lệnh đặt lại năng lượng AGV_Ver2"),
+                "turn_left_90": ("TURN_LEFT_90", "Đã gửi lệnh xoay trái 90° cho AGV_Ver2"),
+                "turn_right_90": ("TURN_RIGHT_90", "Đã gửi lệnh xoay phải 90° cho AGV_Ver2"),
+                "turn_180": ("TURN_180", "Đã gửi lệnh quay đầu 180° cho AGV_Ver2"),
+                "auto_loop_on": ("AUTO_LOOP:ON", "Đã bật vòng lặp tự động cho AGV_Ver2"),
+                "auto_loop_off": ("AUTO_LOOP:OFF", "Đã tắt vòng lặp tự động cho AGV_Ver2"),
+                "auto_loop_reverse": ("AUTO_LOOP:REVERSE", "Đã bật vòng lặp đảo chiều cho AGV_Ver2"),
+            }
+            if act in direct_cmds:
+                fw_cmd, msg = direct_cmds[act]
+                if fw_cmd == "RESET_ODOM":
+                    self.agv_target_station = ""
+                cmd = self._queue_agv_cmd(fw_cmd, reason=f"operator_{act}")
+                return 200, {"status": "success", "message": msg, "command": cmd}
 
             if act in ("go_to", "goto_station", "return_home"):
                 st = "HOME" if act == "return_home" else (station or "HOME").strip().upper()

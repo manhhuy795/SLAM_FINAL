@@ -21,20 +21,29 @@ import {
 
 
 export function AgvOverview({ robot, task, state, operatorId, onNavigate }) {
+  const connected = Boolean(state?.connected);
+  const telem = connected ? state?.telemetry : null;
+  const batteryText = telem && Number(telem.voltage) > 0
+    ? `${telem.battery_pct ?? '—'}% (${Number(telem.voltage).toFixed(2)} V)`
+    : 'N/A';
+  const stationText = telem?.station || 'N/A';
+
   return (
     <div className="robot-detail-content">
       <div className="robot-overview-grid">
-        <InfoCard icon={Radio} label="Kết nối ESP32-S3" value={state?.connected ? 'ONLINE' : 'OFFLINE'} />
-        <InfoCard icon={Navigation} label="Nhiệm vụ" value={task?.status ?? 'N/A'} />
-        <InfoCard icon={MapPin} label="Đích đến" value={getCurrentTarget(task) ?? 'N/A'} />
-        <InfoCard icon={Battery} label="Pin" value="N/A" />
+        <InfoCard icon={Radio} label="Kết nối ESP32-S3" value={connected ? 'ONLINE' : 'OFFLINE'} />
+        <InfoCard icon={Navigation} label="Trạng thái" value={telem?.state ?? task?.status ?? 'N/A'} />
+        <InfoCard icon={MapPin} label="Trạm / Đích" value={getCurrentTarget(task) ?? stationText} />
+        <InfoCard icon={Battery} label="Pin" value={batteryText} />
       </div>
       <section className="robot-info-section">
         <h3>Thông tin robot</h3>
         <div className="robot-info-table">
           <InfoRow label="Robot ID" value={robot.robot_code} />
+          <InfoRow label="Thiết bị ESP32-S3" value={telem?.robot_id ? `${telem.robot_id}${telem.fw_ver ? ` (v${telem.fw_ver})` : ''}` : 'AGV_Ver2'} />
           <InfoRow label="Task đang chạy" value={task?.task_code ?? 'N/A'} />
-          <InfoRow label="Vị trí đã xác minh" value="N/A" />
+          <InfoRow label="Trạm / Chặng hiện tại" value={connected ? `${telem?.station || '—'} · ${telem?.leg || '—'}` : 'N/A'} />
+          <InfoRow label="Bản đồ AGV" value={telem?.map_id ?? state?.map?.map_id ?? 'N/A'} />
         </div>
       </section>
       <AgvMissionConfiguration

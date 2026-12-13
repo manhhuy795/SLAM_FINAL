@@ -384,6 +384,239 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
         racks = {r["code"]: r for r in self.client.get("/api/inventory").json()["racks"]}
         self.assertEqual(racks["DE_DO_2"]["stock_qty"], 1)
 
+    def test_multi_item_sequential_dispatch_verifies_rack1_continues_rack2_then_returns_home(self):
+        self._bring_nav2_online()
+
+        # 1. Tray has BOTH cylinder (DE_DO_1: 1.74,-0.28) and rectangular_box (DE_DO_2: 1.06,0.66)
+        #    From HOME (0,0), DE_DO_2 (~1.25m) is closer than DE_DO_1 (~1.76m), so route = DE_DO_2 -> DE_DO_1.
+        two_items = {
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 98.0, "needs_review": False},
+                {"id": 2, "class_name": "rectangular_box", "confidence_percent": 98.0, "needs_review": False},
+            ],
+            "needs_review": False,
+        }
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", return_value=two_items),
+        ):
+            cap = self.client.post(
+                "/api/cv/amr-camera/capture-predict",
+                json={
+                    "auto_dispatch": True,
+                    "auto_navigate": True,
+                    "require_unload_verification": True,
+                },
+            )
+        self.assertEqual(cap.status_code, 200, cap.text)
+        body = cap.json()
+        self.assertIsNone(body["block_reason"])
+        self.assertEqual(body["resolved_classes"], ["rectangular_box", "cylinder"])
+        self.assertIsNotNone(body["dispatch"])
+        self.assertTrue(body["dispatch"]["dispatched"])
+        self.assertEqual(body["dispatch"]["queued_count"], 1)
+        self.assertEqual(len(body["dispatch"]["tasks"]), 2)
+        task1_id = body["dispatch"]["tasks"][0]["id"]
+        task2_id = body["dispatch"]["tasks"][1]["id"]
+        self.assertEqual(body["dispatch"]["tasks"][0]["status"], "TRANSPORTING")
+        self.assertEqual(body["dispatch"]["tasks"][1]["status"], "WAITING")
+
+        # 2. Robot arrives at Rack 1 (DE_DO_2) -> ARRIVED_AT_DELIVERY
+        cmd1 = self.client.get("/api/ros/navigation/command").json()
+        self.assertIsNotNone(cmd1)
+        self.assertEqual(cmd1["location"]["code"], "DE_DO_2")
+        self.client.post(
+            f"/api/ros/navigation/command/{cmd1['id']}/status",
+            json={"command_id": cmd1["id"], "state": "SUCCEEDED"},
+        )
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "ARRIVED_AT_DELIVERY")
+
+        # 3. Operator removes rectangular_box at DE_DO_2 (cylinder STILL on tray!) -> 2 clean frames verify Task 1
+        #    Must NOT return HOME yet; must auto-dispatch Task 2 -> DE_DO_1!
+        only_cylinder_left = {
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 98.0, "needs_review": False},
+            ],
+            "needs_review": False,
+        }
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "UNLOAD_CONFIRM_DELAY_SEC", 0.0),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", side_effect=[only_cylinder_left, only_cylinder_left]),
+        ):
+            ver1 = self.client.post(
+                f"/api/cv/tasks/{task1_id}/verify-unload",
+                data={"auto_return_home": "true"},
+            )
+        self.assertEqual(ver1.status_code, 200, ver1.text)
+        v1 = ver1.json()
+        self.assertTrue(v1["verified"])
+        self.assertFalse(v1["returned_home"])
+        self.assertTrue(v1["dispatched_next"])
+        self.assertEqual(v1["next_task"]["id"], task2_id)
+        self.assertEqual(v1["next_task"]["status"], "TRANSPORTING")
+        self.assertEqual(v1["task"]["status"], "COMPLETED")
+
+        # 4. Robot arrives at Rack 2 (DE_DO_1) -> ARRIVED_AT_DELIVERY
+        cmd2 = self.client.get("/api/ros/navigation/command").json()
+        self.assertIsNotNone(cmd2)
+        self.assertEqual(cmd2["location"]["code"], "DE_DO_1")
+        self.client.post(
+            f"/api/ros/navigation/command/{cmd2['id']}/status",
+            json={"command_id": cmd2["id"], "state": "SUCCEEDED"},
+        )
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "ARRIVED_AT_DELIVERY")
+
+        # 5. Operator removes cylinder at DE_DO_1 (tray now empty) -> verifies Task 2 AND returns HOME!
+        empty_tray = {"detected_objects": [], "needs_review": True}
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "UNLOAD_CONFIRM_DELAY_SEC", 0.0),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", side_effect=[empty_tray, empty_tray]),
+        ):
+            ver2 = self.client.post(
+                f"/api/cv/tasks/{task2_id}/verify-unload",
+                data={"auto_return_home": "true"},
+            )
+        self.assertEqual(ver2.status_code, 200, ver2.text)
+        v2 = ver2.json()
+        self.assertTrue(v2["verified"])
+        self.assertFalse(v2["dispatched_next"])
+        self.assertTrue(v2["returned_home"])
+        self.assertEqual(v2["task"]["status"], "COMPLETED")
+
+        # Both racks incremented by 1 and robot heading back to HOME
+        racks = {r["code"]: r for r in self.client.get("/api/inventory").json()["racks"]}
+        self.assertEqual(racks["DE_DO_2"]["stock_qty"], 1)
+        self.assertEqual(racks["DE_DO_1"]["stock_qty"], 1)
+        home_nav = navigation_state.get_status()
+        self.assertEqual(home_nav["goal"]["location"]["code"], "HOME")
+
+    def test_multi_item_with_foreign_object_still_blocks_dispatch(self):
+        self._bring_nav2_online()
+        mixed_ood = {
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 98.0, "needs_review": False},
+                {"id": 2, "class_name": "unknown", "confidence_percent": 90.0, "needs_review": True},
+            ],
+            "needs_review": True,
+        }
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", return_value=mixed_ood),
+        ):
+            cap = self.client.post(
+                "/api/cv/amr-camera/capture-predict",
+                json={"auto_dispatch": True, "auto_navigate": True, "require_unload_verification": True},
+            )
+        self.assertEqual(cap.status_code, 200, cap.text)
+        body = cap.json()
+        self.assertIsNotNone(body["block_reason"])
+        self.assertEqual(body["resolved_classes"], [])
+        self.assertIsNone(body["dispatch"])
+
+    def _arrive(self):
+        cmd = self.client.get("/api/ros/navigation/command").json()
+        self.assertIsNotNone(cmd)
+        self.client.post(
+            f"/api/ros/navigation/command/{cmd['id']}/status",
+            json={"command_id": cmd["id"], "state": "SUCCEEDED"},
+        )
+        return cmd
+
+    def _verify(self, task_id, scene):
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "UNLOAD_CONFIRM_DELAY_SEC", 0.0),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", side_effect=[scene, scene]),
+        ):
+            resp = self.client.post(
+                f"/api/cv/tasks/{task_id}/verify-unload", data={"auto_return_home": "true"},
+            )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.json()
+
+    def test_multi_stop_batch_forces_unload_verification_so_next_stop_starts(self):
+        # Without verification stop 1 would complete on arrival and nothing would start stop 2.
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={
+                "predicted_classes": ["cylinder", "rectangular_box"],
+                "auto_navigate": True,
+                "require_unload_verification": False,
+            },
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        body = disp.json()
+        self.assertTrue(body["require_unload_verification"])
+        self.assertEqual(body["queued_count"], 1)
+        task1_id, task2_id = (t["id"] for t in body["tasks"])
+
+        self._arrive()
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "ARRIVED_AT_DELIVERY")
+
+        remaining = {"detected_objects": [
+            {"id": 1, "class_name": body["predicted_classes"][1], "confidence_percent": 98.0,
+             "needs_review": False},
+        ], "needs_review": False}
+        v1 = self._verify(task1_id, remaining)
+        self.assertTrue(v1["verified"])
+        self.assertTrue(v1["dispatched_next"])
+        self.assertEqual(v1["next_task"]["id"], task2_id)
+
+    def test_batch_queue_is_not_resumed_by_an_unrelated_task(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box"], "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task1_id, task2_id = (t["id"] for t in disp.json()["tasks"])
+
+        # Stop 1 fails: the batch is abandoned, stop 2 stays WAITING for the operator.
+        with self.SessionLocal() as db:
+            db.get(Task, task1_id).status = "FAILED"
+            db.commit()
+        navigation_state.__init__()
+
+        other_id = self._dispatch_and_arrive_at_rack("triangular_prism")
+        v = self._verify(other_id, {"detected_objects": [], "needs_review": True})
+        self.assertTrue(v["verified"])
+        self.assertFalse(v["dispatched_next"])
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "WAITING")
+
+    def test_more_items_than_max_items_per_trip_block_dispatch(self):
+        self._bring_nav2_online()
+        three = {"detected_objects": [
+            {"id": i, "class_name": c, "confidence_percent": 98.0, "needs_review": False}
+            for i, c in enumerate(["cylinder", "rectangular_box", "triangular_prism"], start=1)
+        ], "needs_review": False}
+        with (
+            patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"\xff\xd8\xff\xd9"),
+            patch.object(cv_routes, "predict_image", return_value=three),
+        ):
+            cap = self.client.post(
+                "/api/cv/amr-camera/capture-predict",
+                json={"auto_dispatch": True, "auto_navigate": True, "require_unload_verification": True},
+            )
+        self.assertEqual(cap.status_code, 200, cap.text)
+        self.assertIn("vượt giới hạn 2", cap.json()["block_reason"])
+        self.assertIsNone(cap.json()["dispatch"])
+
+        batch = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box", "triangular_prism"]},
+        )
+        self.assertEqual(batch.status_code, 400, batch.text)
+        self.assertEqual(self.client.get("/api/tasks").json(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

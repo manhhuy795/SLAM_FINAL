@@ -358,6 +358,10 @@ export const dispatchFromCv = (data) => request("/cv/dispatch", {
   method: "POST",
   body: JSON.stringify(data),
 });
+export const dispatchBatchFromCv = (data) => request("/cv/dispatch-batch", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
 export const getCvRackMapping = () => request("/cv/rack-mapping");
 export const getAmrCameraConfig = () => request("/cv/amr-camera/config");
 export const captureAndPredictAmrCamera = (data) => request("/cv/amr-camera/capture-predict", {

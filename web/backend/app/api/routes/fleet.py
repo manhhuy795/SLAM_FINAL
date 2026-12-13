@@ -4,6 +4,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.api.routes.agv_iot import push_esp32_agv_command
 from app.services.fleet_coordinator import fleet_coordinator
 from app.services.realtime import queue_broadcast
 
@@ -33,7 +34,10 @@ class FleetCommandPayload(BaseModel):
 
 
 async def _push_agv_ws_command(cmd: dict[str, Any] | None) -> None:
-    if not cmd or not _agv_ws_clients:
+    if not cmd:
+        return
+    await push_esp32_agv_command(cmd)
+    if not _agv_ws_clients:
         return
     dead: list[WebSocket] = []
     payload = json.dumps({"type": "agv_command", **cmd})

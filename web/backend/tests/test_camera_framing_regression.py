@@ -11,51 +11,68 @@ from app.services.cv_recognition import predict_image
 from app.services.tray_config import (
     BORDER_WARNING_TEXT,
     PLACEMENT_WARNING_TEXT,
-    compute_placement_zone_px,
     evaluate_tray_framing,
     get_tray_config,
+    ignored_by_regions,
     rotate_bgr_image,
 )
 from app.services.yolo_v2_classifier_adapter import YoloV2ClassifierAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TRAY_4_SAMPLE = REPO_ROOT / "cv_inference" / "samples" / "tray_4_objects.jpg"
+# 640x480 frame from the AMR-01 tray webcam: cylinder + box, camera mount post at the left edge
+PI_MOUNT_SAMPLE = Path(__file__).resolve().parent / "fixtures" / "tray_pi_mount_post.jpg"
 
 
 class TestCameraFramingRegression(unittest.TestCase):
-    def test_tray_config_and_overlay_conversion_1280x720(self):
+    def test_tray_config_values_and_no_placement_zone(self):
         cfg = get_tray_config()
         self.assertAlmostEqual(cfg["TRAY_WIDTH_CM"], 25.0)
         self.assertAlmostEqual(cfg["TRAY_DEPTH_CM"], 21.0)
         self.assertAlmostEqual(cfg["LOWER_TIERS_CM"], 20.0)
-        self.assertAlmostEqual(cfg["ZONE_WIDTH_CM"], 21.0)
-        self.assertAlmostEqual(cfg["ZONE_DEPTH_CM"], 14.0)
+        self.assertNotIn("ZONE_WIDTH_CM", cfg)
+        self.assertNotIn("ZONE_DEPTH_CM", cfg)
         self.assertAlmostEqual(cfg["CAMERA_HEIGHT_CM"], 24.0)
         self.assertAlmostEqual(cfg["VIEW_WIDTH_CM"], 33.0)
         self.assertAlmostEqual(cfg["VIEW_DEPTH_CM"], 18.5)
         self.assertEqual(cfg["MAX_ITEMS_PER_TRIP"], 2)
         self.assertAlmostEqual(cfg["MIN_ITEM_GAP_CM"], 2.0)
+        self.assertEqual(len(cfg["IGNORE_REGIONS"]), 1)
 
-        zone = compute_placement_zone_px(1280, 720, cfg)
-        self.assertAlmostEqual(zone["width"], 815, delta=2)
-        self.assertAlmostEqual(zone["height"], 545, delta=2)
-        center_x = zone["x1"] + zone["width"] / 2.0
-        center_y = zone["y1"] + zone["height"] / 2.0
-        self.assertAlmostEqual(center_x, 640.0, delta=1.5)
-        self.assertAlmostEqual(center_y, 360.0, delta=1.5)
+    def test_ignore_region_drops_mount_post_but_keeps_touching_cargo(self):
+        cfg = get_tray_config()
+        # mount post box (fully inside the left ignore region) -> dropped
+        self.assertTrue(ignored_by_regions([1, 109, 116, 226], 640, 480, cfg))
+        # cylinder overlapping the post by a small fraction -> kept
+        self.assertFalse(ignored_by_regions([45, 72, 412, 445], 640, 480, cfg))
+        # regions are image fractions, so they scale with resolution
+        self.assertTrue(ignored_by_regions([2, 218, 232, 452], 1280, 960, cfg))
+        self.assertFalse(ignored_by_regions([1, 109, 116, 226], 640, 480, dict(cfg, IGNORE_REGIONS=[])))
+
+    def test_pi_frame_mount_post_ignored_only_for_robot_camera(self):
+        raw = PI_MOUNT_SAMPLE.read_bytes()
+        robot = predict_image(raw, rotate_deg=0, apply_ignore_regions=True)
+        self.assertEqual(robot["object_counts"], {"cylinder": 1, "rectangular_box": 1})
+        self.assertFalse(robot["needs_review"])
+        self.assertEqual(len(robot["ignored_objects"]), 1)
+        self.assertNotIn("placement_zone_px", robot)
+        # uploads / laptop webcam never use the robot-specific ignore regions
+        upload = predict_image(raw, rotate_deg=0)
+        self.assertEqual(upload["ignored_objects"], [])
+        self.assertGreater(upload["total_objects"], robot["total_objects"])
 
     def test_touches_border_and_placement_warnings_are_non_blocking(self):
         cfg = get_tray_config()
-        # 1. Object touching left border (x1 <= 5) and outside red zone
+        # 1. Object touching left border (x1 <= 5): border warning only (no placement zone any more)
         objs_edge = [{"id": 1, "class_name": "cylinder", "bbox_xyxy": [3, 200, 180, 380]}]
         framing = evaluate_tray_framing(objs_edge, 1280, 720, cfg)
         self.assertTrue(framing["touches_border"])
         self.assertEqual(framing["border_warning"], BORDER_WARNING_TEXT)
-        self.assertTrue(framing["outside_zone"])
-        self.assertEqual(framing["placement_warning"], PLACEMENT_WARNING_TEXT)
+        self.assertNotIn("outside_zone", framing)
+        self.assertIsNone(framing["placement_warning"])
         self.assertTrue(objs_edge[0]["touches_border"])
 
-        # 2. Two objects cleanly inside centered red zone -> zero warnings
+        # 2. Two objects away from the border -> zero warnings
         objs_ok = [
             {"id": 1, "class_name": "cylinder", "bbox_xyxy": [350, 200, 520, 420]},
             {"id": 2, "class_name": "rectangular_box", "bbox_xyxy": [620, 200, 820, 420]},
@@ -63,11 +80,10 @@ class TestCameraFramingRegression(unittest.TestCase):
         framing_ok = evaluate_tray_framing(objs_ok, 1280, 720, cfg)
         self.assertFalse(framing_ok["touches_border"])
         self.assertIsNone(framing_ok["border_warning"])
-        self.assertFalse(framing_ok["outside_zone"])
         self.assertFalse(framing_ok["too_many_items"])
         self.assertIsNone(framing_ok["placement_warning"])
 
-        # 3. Three objects inside red zone -> too_many_items warning
+        # 3. Three objects -> too_many_items warning
         objs_three = objs_ok + [
             {"id": 3, "class_name": "triangular_prism", "bbox_xyxy": [840, 200, 960, 420]},
         ]

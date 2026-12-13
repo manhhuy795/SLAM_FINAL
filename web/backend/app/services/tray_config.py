@@ -12,15 +12,13 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 TRAY_CONFIG_PATH = REPO_ROOT / "cv_recognizer" / "tray_config.yaml"
 
 BORDER_TOUCH_PX = 5
-BORDER_WARNING_TEXT = "Vật nằm sát mép ảnh — đặt lại vào giữa khung đỏ"
-PLACEMENT_WARNING_TEXT = "Đặt tối đa 2 vật trong khung đỏ, cách nhau ≥ 2 cm"
+BORDER_WARNING_TEXT = "Vật nằm sát mép ảnh — dời vào giữa khay"
+PLACEMENT_WARNING_TEXT = "Đặt tối đa 2 vật trên khay, cách nhau ≥ 2 cm"
 
 _DEFAULTS: dict[str, Any] = {
     "TRAY_WIDTH_CM": 25.0,
     "TRAY_DEPTH_CM": 21.0,
     "LOWER_TIERS_CM": 20.0,
-    "ZONE_WIDTH_CM": 21.0,
-    "ZONE_DEPTH_CM": 14.0,
     "CAMERA_HEIGHT_CM": 24.0,
     "VIEW_WIDTH_CM": 33.0,
     "VIEW_DEPTH_CM": 18.5,
@@ -29,6 +27,7 @@ _DEFAULTS: dict[str, Any] = {
     "CAMERA_ROTATE": 0,
     "CAPTURE_SETTLE_SEC": 0.5,
     "CAPTURE_FLUSH_FRAMES": 3,
+    "IGNORE_MIN_OVERLAP": 0.6,
 }
 
 _INT_KEYS = {"MAX_ITEMS_PER_TRIP", "CAMERA_ROTATE", "CAPTURE_FLUSH_FRAMES"}
@@ -48,10 +47,24 @@ def normalize_camera_rotate(value: Any) -> int:
     return deg
 
 
+def _parse_ignore_regions(value: Any) -> list[list[float]]:
+    """IGNORE_REGIONS: list of [x1, y1, x2, y2] image fractions (0..1, after CAMERA_ROTATE)."""
+    regions: list[list[float]] = []
+    for item in value or []:
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            raise ValueError(f"IGNORE_REGIONS entry must be [x1, y1, x2, y2] in 0..1, got {item!r}")
+        x1, y1, x2, y2 = (min(1.0, max(0.0, float(v))) for v in item)
+        if x2 <= x1 or y2 <= y1:
+            raise ValueError(f"IGNORE_REGIONS entry has no area: {item!r}")
+        regions.append([x1, y1, x2, y2])
+    return regions
+
+
 def get_tray_config(config_path: Path | None = None) -> dict[str, Any]:
     """Load Tier-3 tray & camera framing config from YAML with env-var overrides."""
     path = config_path or TRAY_CONFIG_PATH
     cfg = dict(_DEFAULTS)
+    raw: Any = None
     if path.is_file():
         with path.open("r", encoding="utf-8") as fh:
             raw = yaml.safe_load(fh) or {}
@@ -65,6 +78,8 @@ def get_tray_config(config_path: Path | None = None) -> dict[str, Any]:
         if env_val is not None and env_val.strip() != "":
             cfg[key] = int(env_val) if key in _INT_KEYS else float(env_val)
 
+    cfg["IGNORE_REGIONS"] = _parse_ignore_regions(raw.get("IGNORE_REGIONS") if isinstance(raw, dict) else None)
+    cfg["IGNORE_MIN_OVERLAP"] = min(1.0, max(0.0, float(cfg["IGNORE_MIN_OVERLAP"])))
     cfg["CAMERA_ROTATE"] = normalize_camera_rotate(cfg["CAMERA_ROTATE"])
     cfg["CAPTURE_SETTLE_SEC"] = max(0.0, float(cfg["CAPTURE_SETTLE_SEC"]))
     cfg["CAPTURE_FLUSH_FRAMES"] = max(0, min(5, int(cfg["CAPTURE_FLUSH_FRAMES"])))
@@ -91,32 +106,28 @@ def rotate_jpeg_bytes(jpeg_bytes: bytes, rotate_deg: int) -> bytes:
     return buf.tobytes() if ok else jpeg_bytes
 
 
-def compute_placement_zone_px(
+def ignored_by_regions(
+    bbox_xyxy: list[float],
     image_width: int,
     image_height: int,
     cfg: dict[str, Any] | None = None,
-) -> dict[str, int]:
-    """Convert ZONE_WIDTH_CM x ZONE_DEPTH_CM to a centered pixel box using VIEW_WIDTH_CM x VIEW_DEPTH_CM."""
+) -> bool:
+    """True when >= IGNORE_MIN_OVERLAP of the box lies inside one fixed ignore region
+    (e.g. the camera mount post), so it is dropped before counting/dispatch."""
     c = cfg or get_tray_config()
-    if image_width <= 0 or image_height <= 0:
-        return {"x1": 0, "y1": 0, "x2": 0, "y2": 0, "width": 0, "height": 0}
-
-    px_per_cm_x = float(image_width) / float(c["VIEW_WIDTH_CM"])
-    px_per_cm_y = float(image_height) / float(c["VIEW_DEPTH_CM"])
-    zone_w = min(image_width, max(1, int(round(float(c["ZONE_WIDTH_CM"]) * px_per_cm_x))))
-    zone_h = min(image_height, max(1, int(round(float(c["ZONE_DEPTH_CM"]) * px_per_cm_y))))
-    x1 = max(0, int(round((image_width - zone_w) / 2.0)))
-    y1 = max(0, int(round((image_height - zone_h) / 2.0)))
-    x2 = min(image_width, x1 + zone_w)
-    y2 = min(image_height, y1 + zone_h)
-    return {
-        "x1": x1,
-        "y1": y1,
-        "x2": x2,
-        "y2": y2,
-        "width": x2 - x1,
-        "height": y2 - y1,
-    }
+    regions = c.get("IGNORE_REGIONS") or []
+    if not regions or image_width <= 0 or image_height <= 0:
+        return False
+    x1, y1, x2, y2 = (float(v) for v in bbox_xyxy)
+    area = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    if area <= 0.0:
+        return False
+    for rx1, ry1, rx2, ry2 in regions:
+        ix = min(x2, rx2 * image_width) - max(x1, rx1 * image_width)
+        iy = min(y2, ry2 * image_height) - max(y1, ry1 * image_height)
+        if ix > 0 and iy > 0 and (ix * iy) / area >= float(c["IGNORE_MIN_OVERLAP"]):
+            return True
+    return False
 
 
 def evaluate_tray_framing(
@@ -126,12 +137,10 @@ def evaluate_tray_framing(
     cfg: dict[str, Any] | None = None,
     border_px: int = BORDER_TOUCH_PX,
 ) -> dict[str, Any]:
-    """Attach non-blocking border and placement-zone flags/warnings without altering classification."""
+    """Attach non-blocking border / item-count flags and warnings without altering classification."""
     c = cfg or get_tray_config()
-    zone = compute_placement_zone_px(image_width, image_height, c)
 
     any_border = False
-    any_outside = False
     for obj in detected_objects:
         bbox = obj.get("bbox_xyxy") or [0, 0, 0, 0]
         x1, y1, x2, y2 = [float(v) for v in bbox]
@@ -141,25 +150,14 @@ def evaluate_tray_framing(
             or x2 >= (image_width - border_px)
             or y2 >= (image_height - border_px)
         )
-        outside_zone = (
-            x1 < zone["x1"]
-            or y1 < zone["y1"]
-            or x2 > zone["x2"]
-            or y2 > zone["y2"]
-        )
         obj["touches_border"] = touches_border
-        obj["outside_zone"] = outside_zone
         if touches_border:
             any_border = True
-        if outside_zone:
-            any_outside = True
 
     too_many_items = len(detected_objects) > int(c["MAX_ITEMS_PER_TRIP"])
     return {
-        "placement_zone_px": zone,
         "touches_border": any_border,
         "border_warning": BORDER_WARNING_TEXT if any_border else None,
         "too_many_items": too_many_items,
-        "outside_zone": any_outside,
-        "placement_warning": PLACEMENT_WARNING_TEXT if (too_many_items or any_outside) else None,
+        "placement_warning": PLACEMENT_WARNING_TEXT if too_many_items else None,
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getVisibleSlamStatus, receiveRosStatus } from './rosStatus.js';
+import { getVisibleSlamStatus, imuAlert, receiveRosStatus } from './rosStatus.js';
 
 const data = {
   bridge_online: true, lidar_online: true, lidar_status: 'ONLINE',
@@ -50,4 +50,15 @@ test('6 Hz scans and 5 Hz telemetry do not falsely turn stale between updates', 
       assert.equal(getVisibleSlamStatus(status, received + elapsed).lidar_status, 'ONLINE');
     }
   }
+});
+
+test('IMU alert only when the EKF needs a silent IMU', () => {
+  assert.equal(imuAlert(null), null);
+  assert.equal(imuAlert({ ...data }), null); // field absent: simulation / old bridge
+  assert.equal(imuAlert({ ...data, imu_status: 'ONLINE', imu_required: true }), null);
+  assert.equal(imuAlert({ ...data, imu_status: 'OFFLINE', imu_required: false }), null);
+  assert.match(imuAlert({ ...data, imu_status: 'OFFLINE', imu_required: true }), /IMU không có dữ liệu/);
+  const lost = getVisibleSlamStatus(receiveRosStatus({ ...data, imu_status: 'OFFLINE', imu_required: true }, 0), 3001);
+  assert.equal(lost.imu_status, null);
+  assert.equal(imuAlert(lost), null);
 });

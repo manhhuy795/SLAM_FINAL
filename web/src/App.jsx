@@ -73,6 +73,12 @@ export default function App() {
 
   const [navigation, setNavigation] = useState(readNavigation);
   const activePage = navigation.page;
+  // NavigationPanel holds the running test sequence (legs, arrivals, report) in its own state:
+  // once opened it stays mounted (hidden) so leaving the page does not stop a run or lose data.
+  const [navigationMounted, setNavigationMounted] = useState(activePage === "navigation");
+  useEffect(() => {
+    if (activePage === "navigation") setNavigationMounted(true);
+  }, [activePage]);
 
   const [backendOnline, setBackendOnline] =
     useState(false);
@@ -312,8 +318,10 @@ export default function App() {
           </main>
         )}
 
-        {activePage === "navigation" && (
-          <main className="page-content">
+        {navigationMounted && (
+          <main className="page-content"
+            style={activePage === "navigation" ? undefined : { display: "none" }}
+            aria-hidden={activePage !== "navigation"}>
             <div className="page-shell navigation-page">
               <PageHeader
                 title="Điều hướng & kiểm thử"
@@ -321,7 +329,9 @@ export default function App() {
               />
               <div className="navigation-layout">
                 <div className="navigation-map">
-                  <WarehouseMap referencePath={navRefPath} />
+                  {/* Only the panel (run state) stays mounted while hidden; the map polls and
+                      redraws its canvas, so it is unmounted off-page (Dashboard has its own). */}
+                  {activePage === "navigation" && <WarehouseMap referencePath={navRefPath} />}
                 </div>
                 <div className="navigation-controls">
                   <NavigationPanel onReferencePathChange={setNavRefPath} />

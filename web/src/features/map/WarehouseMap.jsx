@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import {
+  getFleetState,
   getLocations,
   getNavigationPath,
   getNavigationStatus,
@@ -23,7 +24,7 @@ import SavedMapControls from './SavedMapControls';
 import MapEditor from './MapEditor';
 import SavedMapNavigation from '../robots/amr/SavedMapNavigation';
 import { mapView } from './savedMap';
-import { getVisibleSlamStatus, receiveRosStatus } from '../robots/amr/rosStatus';
+import { getVisibleSlamStatus, imuAlert, receiveRosStatus } from '../robots/amr/rosStatus';
 import FallbackWarehouseMap from './layers/FallbackWarehouseMap';
 import useRealMaps from './useRealMaps';
 import { isArenaMap } from './realMapStations';
@@ -33,6 +34,7 @@ import { RealMapDraftPanel, RealMapModeToggle, useRealMapInteraction } from './R
 export default function WarehouseMap({ referencePath = null } = {}) {
   const [locations, setLocations] = useState([]);
   const [agvState,setAgvState] = useState(null);
+  const [fleetState, setFleetState] = useState(null);
   const [agvAlignment,setAgvAlignment] = useState(null);
   const [robots, setRobots] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -211,6 +213,14 @@ export default function WarehouseMap({ referencePath = null } = {}) {
       if (message.type === 'NAVIGATION_PATH_UPDATED') {
         setNavigationPath(message.data?.poses?.length ? message.data : null);
       }
+
+      if (message.type === 'FLEET_STATUS_UPDATED' && message.data) {
+        setFleetState(message.data);
+      }
+
+      if (message.type === 'AGV_TELEMETRY_UPDATED' && message.data) {
+        setAgvState(message.data);
+      }
     });
 
     const unsubscribeStatus = subscribeRealtimeStatus(
@@ -252,8 +262,11 @@ export default function WarehouseMap({ referencePath = null } = {}) {
 
   useEffect(()=>{
     let active=true;
-    const load=()=>getAgvState().then(v=>{if(active)setAgvState(v);}).catch(()=>{});
-    load();const timer=window.setInterval(load,1000);
+    const load=()=>{
+      getAgvState().then(v=>{if(active)setAgvState(v);}).catch(()=>{});
+      getFleetState().then(v=>{if(active)setFleetState(v);}).catch(()=>{});
+    };
+    load();const timer=window.setInterval(load,1500);
     return ()=>{active=false;window.clearInterval(timer);};
   },[]);
 
@@ -272,6 +285,16 @@ export default function WarehouseMap({ referencePath = null } = {}) {
     : null;
 
   const view = mapView(mapMode, slamMap, savedMap, slamPose, navigationStatus?.goal, navigationPath);
+  const liveFleetAgv = fleetState?.agv?.connected
+    && Number.isFinite(fleetState.agv.amr_map_x)
+    && Number.isFinite(fleetState.agv.amr_map_y)
+    ? {
+        x: fleetState.agv.amr_map_x,
+        y: fleetState.agv.amr_map_y,
+        yaw: fleetState.agv.amr_map_yaw ?? 0,
+        label: fleetState.agv.station ? `AGV (${fleetState.agv.station})` : (fleetState.agv.robot_id || 'AGV'),
+      }
+    : null;
   const agvSharedPose = agvState?.connected && mapMode === 'saved' && savedMap
     ? agvToSharedMap(savedMap,agvAlignment,agvState.telemetry,agvState.robot_code) : null;
   const savedRosVisible = mapMode === 'saved' && savedMap?.id === mapSession?.map_id
@@ -415,7 +438,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         <MapEditor key={view.map.id} agvPose={agvSharedPose} pose={savedRosVisible ? slamPose : null} goal={savedGoal} path={savedGoal ? navigationPath : null} sourceBusy={mapSourceBusy} map={view.map} onEditingChange={setEditingMap} />
       ) : view.map ? (
         <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={arenaVisible ? WAREHOUSE_ARENA_OVERLAY : null} scanPoints={showLidarScan ? activeScanPoints : null}
-          stations={mapStations} draft={realMapTools ? mapInteraction.draft : null} interaction={realMapTools ? mapInteraction.interaction : null} />
+          stations={mapStations} draft={realMapTools ? mapInteraction.draft : null} interaction={realMapTools ? mapInteraction.interaction : null} agvPose={liveFleetAgv} />
       ) : (
       <FallbackWarehouseMap locations={locations} robots={robots} tasks={tasks} />
       )}
@@ -437,6 +460,7 @@ function SlamStatusStrip({ status }) {
   const lidarState = values.lidar_status || (values.lidar_online ? 'ONLINE' : 'OFFLINE');
   const lidarSummary = values.lidar_online && Number.isFinite(values.scan_rate_hz)
     ? `${values.scan_rate_hz.toFixed(1)} Hz` : lidarState === 'STALE' ? 'trễ' : null;
+  const imuWarning = imuAlert(values);
 
   return (
     <div className="slam-status-strip" aria-label="Trạng thái ROS">
@@ -446,6 +470,10 @@ function SlamStatusStrip({ status }) {
       <RosStatus label="LiDAR" online={values.lidar_online} stale={lidarState === 'STALE'} value={lidarSummary} />
       <RosStatus label="Định vị" online={values.localization_available} />
       <RosStatus label="TF map→base" online={values.tf_available} />
+      {values.imu_status != null && (
+        <RosStatus label="IMU" online={values.imu_status === 'ONLINE'} />
+      )}
+      {imuWarning && <p className="slam-status-alert" role="alert">{imuWarning}</p>}
       <details className="slam-status-details">
         <summary>Chi tiết LiDAR</summary>
         <dl>

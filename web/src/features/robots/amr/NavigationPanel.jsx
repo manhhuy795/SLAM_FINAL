@@ -172,6 +172,19 @@ function buildCombinedSuiteWaypoints(routes, stages) {
 }
 
 const SUITE_ALL_WAYPOINTS = buildCombinedSuiteWaypoints(WAREHOUSE_ROUTES, SUITE_ALL_STAGES);
+// One pass of every test (1/3 of the full benchmark): the quick check after a tuning change.
+const SUITE_ALL_X1_STAGES = SUITE_ALL_STAGES.map((stage) => ({ ...stage, reps: 1 }));
+const SUITE_ALL_X1_WAYPOINTS = buildCombinedSuiteWaypoints(WAREHOUSE_ROUTES, SUITE_ALL_X1_STAGES);
+
+WAREHOUSE_ROUTES.push({
+  id: "SUITE_ALL_X1",
+  label: `Trọn bộ 6 bài × 1 lần (${SUITE_ALL_X1_WAYPOINTS.length} chặng)`,
+  badge: "Quick check",
+  isLoop: false,
+  isSuite: true,
+  stages: SUITE_ALL_X1_STAGES,
+  waypoints: SUITE_ALL_X1_WAYPOINTS,
+});
 
 WAREHOUSE_ROUTES.push({
   id: "SUITE_ALL_X3",
@@ -212,6 +225,17 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
   });
   const squareTimerRef = useRef(null);
   const runCancelledRef = useRef(false);
+  // The run lives in this component's state: a reload (F5) or closing the tab loses it and the
+  // robot stops after its current goal. Ask the browser to confirm while a run is active.
+  useEffect(() => {
+    if (!squareRun.active) return undefined;
+    const warn = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [squareRun.active]);
   // Laps finished while waiting for the next leg's timer, and recoveries summed per command.
   const pendingCompletedRef = useRef(0);
   const runRecoveriesRef = useRef({ total: 0, counted: new Set() });

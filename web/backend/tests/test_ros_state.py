@@ -37,6 +37,20 @@ class RosStateTest(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaises(ValidationError):
                 RosStatusPayload(**legacy, **fields)
 
+    def test_imu_health_passes_through_and_is_unknown_without_bridge(self):
+        legacy = dict(slam_online=False, map_status="WAITING", lidar_online=True,
+                      localization_available=False, tf_available=False)
+        self.assertIsNone(RosStatusPayload(**legacy).imu_status)
+        with self.assertRaises(ValidationError):
+            RosStatusPayload(**legacy, imu_status="STALE")
+        state = RosState(heartbeat_timeout_sec=3.0)
+        state.set_status(RosStatusPayload(**legacy, imu_status="OFFLINE", imu_age_ms=None,
+                                          imu_required=True).model_dump())
+        received = state._last_heartbeat_monotonic
+        live = state.get_status(now=received + 1.0)
+        self.assertEqual((live["imu_status"], live["imu_required"]), ("OFFLINE", True))
+        self.assertIsNone(state.get_status(now=received + 3.5)["imu_status"])
+
     def test_heartbeat_timeout_marks_ros_offline(self):
         state = RosState(heartbeat_timeout_sec=3.0)
         state.set_status({

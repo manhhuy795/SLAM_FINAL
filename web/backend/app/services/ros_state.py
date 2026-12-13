@@ -19,6 +19,9 @@ class RosState:
             "tf_available": False,
             "scan_rate_hz": None,
             "last_scan_age_ms": None,
+            "imu_status": None,
+            "imu_age_ms": None,
+            "imu_required": None,
             "timestamp": None,
         }
         self._map = None
@@ -199,6 +202,8 @@ class RosState:
                     "tf_available": False,
                     "scan_rate_hz": None,
                     "last_scan_age_ms": None,
+                    "imu_status": None,  # unknown without the bridge
+                    "imu_age_ms": None,
                 })
 
             return status

@@ -23,6 +23,8 @@ export function getVisibleSlamStatus(status, now) {
       tf_available: false,
       scan_rate_hz: null,
       last_scan_age_ms: null,
+      imu_status: null,
+      imu_age_ms: null,
     };
   }
   if (Number.isFinite(status.last_scan_age_ms)) {
@@ -37,4 +39,16 @@ export function getVisibleSlamStatus(status, now) {
   }
   if (!visible.lidar_online) visible.scan_rate_hz = null;
   return visible;
+}
+
+// The EKF fuses /imu/data; when the ESP32 failed to calibrate the MPU6050 at boot it never streams
+// IMU and the EKF silently runs on wheel odometry only. null = not reported (simulation, no bridge).
+export function imuAlert(status) {
+  if (!status || status.imu_status == null) return null;
+  if (status.imu_status === 'ONLINE') return null;
+  if (!status.imu_required) return null;
+  return 'IMU không có dữ liệu: EKF đang chỉ dùng encoder bánh, hướng robot sẽ trôi. '
+    + 'Bật Dừng khẩn cấp và để robot đứng yên: hệ thống tự hiệu chuẩn lại MPU6050. '
+    + 'Nếu sau 1 phút vẫn còn, kiểm tra dây I2C của MPU6050. '
+    + 'Không chạy benchmark khi còn cảnh báo này.';
 }

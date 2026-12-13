@@ -15,7 +15,7 @@ function occupancyColor(value) {
 }
 
 
-export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations = null, draft = null, interaction = null }) {
+export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations = null, draft = null, interaction = null, agvPose = null }) {
   const canvasRef = useRef(null);
 
   useEffect(() => {
@@ -48,10 +48,10 @@ export default function BaseOccupancyMap({ map, pose, goal, path, overlay, trail
     context.imageSmoothingEnabled = false;
     context.putImageData(image, 0, 0);
 
-    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations, draft);
+    drawAmrMapLayer(context, map, pose, goal, path, overlay, trail, referencePath, arenaOverlay, scanPoints, stations, draft, agvPose);
 
     return undefined;
-  }, [map, pose, goal, path, trail, referencePath, arenaOverlay, scanPoints, stations, draft]);
+  }, [map, pose, goal, path, trail, referencePath, arenaOverlay, scanPoints, stations, draft, agvPose]);
 
   // Optional click/drag in map-frame metres (handles the object-fit letterbox).
   const pointer = (handler) => (handler ? (event) => {

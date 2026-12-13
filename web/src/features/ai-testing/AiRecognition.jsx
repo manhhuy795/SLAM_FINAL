@@ -1,16 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { Camera, Download, FolderOpen, ImageUp, ScanLine, Send, Sparkles, Square } from "lucide-react";
-import { dispatchFromCv, predictCargoBatch, predictCargoClass } from "../../services/api";
+import { dispatchBatchFromCv, dispatchFromCv, predictCargoBatch, predictCargoClass } from "../../services/api";
 import "./ai-recognition.css";
 import PageHeader from "../../shared/ui/PageHeader";
 
 const BASE_CLASSES = ["cylinder", "rectangular_box", "triangular_prism"];
 const LOW_CONFIDENCE = 85;
 const CLASS_TO_RACK = {
-  cylinder: { code: "DE_DO_1", label: "Kệ 1 — Hàng Điện tử (1.74, -0.28)" },
-  rectangular_box: { code: "DE_DO_2", label: "Kệ 2 — Hàng Cơ khí (1.06, 0.66)" },
-  triangular_prism: { code: "DE_DO_3", label: "Kệ 3 — Dụng cụ (0.82, -0.82)" },
+  cylinder: { code: "DE_DO_1", viName: "Hình trụ", label: "Kệ 1 — Hàng Điện tử (1.74, -0.28)" },
+  rectangular_box: { code: "DE_DO_2", viName: "Hộp chữ nhật", label: "Kệ 2 — Hàng Cơ khí (1.06, 0.66)" },
+  triangular_prism: { code: "DE_DO_3", viName: "Lăng trụ tam giác", label: "Kệ 3 — Dụng cụ (0.82, -0.82)" },
 };
+
+function formatClassVi(name) {
+  if (CLASS_TO_RACK[name]) return CLASS_TO_RACK[name].viName;
+  if (name === "unknown") return "Vật thể lạ (OOD)";
+  return name || "Không xác định";
+}
 
 export default function AiRecognition() {
   const [file, setFile] = useState(null);
@@ -112,6 +118,34 @@ export default function AiRecognition() {
       setDispatchResult(res);
     } catch (cause) {
       setDispatchError(cause.message || "Không thể tạo nhiệm vụ giao hàng.");
+    } finally {
+      setDispatchBusy(false);
+    }
+  }
+
+  async function handleDispatchBatchAmr(targetClasses) {
+    if (!Array.isArray(targetClasses) || targetClasses.length === 0) return;
+    setDispatchBusy(true);
+    setDispatchError("");
+    setDispatchResult(null);
+    try {
+      const confsByClass = {};
+      for (const obj of detectedObjects) {
+        if (CLASS_TO_RACK[obj.class_name]) {
+          const val = Number(obj.confidence_percent || 0);
+          if (confsByClass[obj.class_name] == null || val > confsByClass[obj.class_name]) {
+            confsByClass[obj.class_name] = val;
+          }
+        }
+      }
+      const res = await dispatchBatchFromCv({
+        predicted_classes: targetClasses,
+        confidences_by_class: confsByClass,
+        auto_navigate: true,
+      });
+      setDispatchResult(res);
+    } catch (cause) {
+      setDispatchError(cause.message || "Không thể tạo lộ trình giao tuần tự nhiều kệ.");
     } finally {
       setDispatchBusy(false);
     }
@@ -229,24 +263,16 @@ export default function AiRecognition() {
                   viewBox={`0 0 ${result.image_width} ${result.image_height}`}
                   preserveAspectRatio="xMidYMid meet"
                 >
-                  {result.placement_zone_px?.width > 0 && result.placement_zone_px?.height > 0 && (
-                    <rect
-                      x={result.placement_zone_px.x1}
-                      y={result.placement_zone_px.y1}
-                      width={result.placement_zone_px.width}
-                      height={result.placement_zone_px.height}
-                      fill="none"
-                      stroke="#ef4444"
-                      strokeWidth={Math.max(2, Math.round(result.image_width * 0.003))}
-                      strokeDasharray={`${Math.max(8, Math.round(result.image_width * 0.012))} ${Math.max(5, Math.round(result.image_width * 0.007))}`}
-                    />
-                  )}
                   {detectedObjects.map((obj) => {
                     const [x1, y1, x2, y2] = obj.bbox_xyxy;
-                    const color = obj.needs_review ? "#f59e0b" : "#16a34a";
-                    const label = `#${obj.id} ${obj.class_name} ${obj.confidence_percent.toFixed(0)}%`;
+                    const isForeign = !CLASS_TO_RACK[obj.class_name];
+                    const color = isForeign ? "#dc2626" : (obj.needs_review ? "#f59e0b" : "#16a34a");
+                    const label = `#${obj.id} ${formatClassVi(obj.class_name)} ${obj.confidence_percent.toFixed(0)}%`;
                     const fontSize = Math.max(16, Math.round(result.image_width * 0.022));
-                    const labelY = y1 > fontSize + 10 ? y1 - 8 : y1 + fontSize + 6;
+                    const badgeW = Math.min(result.image_width - 4, Math.max(96, label.length * fontSize * 0.60 + 14));
+                    const badgeH = fontSize + 10;
+                    const badgeX = Math.max(2, Math.min(x1, result.image_width - badgeW - 2));
+                    const badgeY = y1 >= badgeH + 2 ? y1 - badgeH : Math.min(result.image_height - badgeH - 2, y1 + 2);
                     return (
                       <g key={obj.id}>
                         <rect
@@ -259,14 +285,14 @@ export default function AiRecognition() {
                           strokeWidth={Math.max(3, Math.round(result.image_width * 0.004))}
                         />
                         <rect
-                          x={x1}
-                          y={Math.max(0, labelY - fontSize)}
-                          width={Math.min(result.image_width - x1, label.length * fontSize * 0.62 + 12)}
-                          height={fontSize + 8}
+                          x={badgeX}
+                          y={badgeY}
+                          width={badgeW}
+                          height={badgeH}
                           fill={color}
                           rx="4"
                         />
-                        <text x={x1 + 6} y={labelY + 2} fill="#ffffff" fontSize={fontSize} fontWeight="700">
+                        <text x={badgeX + 6} y={badgeY + fontSize + 2} fill="#ffffff" fontSize={fontSize} fontWeight="700">
                           {label}
                         </text>
                       </g>
@@ -303,7 +329,7 @@ export default function AiRecognition() {
               )}
               {result.touches_border && (
                 <p className="ai-warning" role="status">
-                  {result.border_warning || "Vật nằm sát mép ảnh — đặt lại vào giữa khung đỏ"}
+                  {result.border_warning || "Vật nằm sát mép ảnh — dời vào giữa khay"}
                 </p>
               )}
               {result.placement_warning && (
@@ -319,13 +345,13 @@ export default function AiRecognition() {
                   <div className="ai-count-chips">
                     {Object.entries(objectCounts).map(([cls, count]) => (
                       <span className="ai-count-chip" key={cls}>
-                        {count}× {cls}
+                        {count}× {formatClassVi(cls)}
                       </span>
                     ))}
                   </div>
                   {detectedObjects.map((obj) => (
                     <div className="ai-multi-item" key={obj.id}>
-                      <span><strong>#{obj.id}</strong> {obj.class_name}</span>
+                      <span><strong>#{obj.id}</strong> {formatClassVi(obj.class_name)}</span>
                       <strong>{obj.confidence_percent.toFixed(1)}%</strong>
                     </div>
                   ))}
@@ -335,19 +361,46 @@ export default function AiRecognition() {
               <h3>Xác suất từng lớp</h3>
               {BASE_CLASSES.map((name) => (
                 <div className="ai-probability" key={name}>
-                  <span>{name}</span>
+                  <span>{formatClassVi(name)}</span>
                   <strong>{(result.probabilities_percent?.[name] ?? 0).toFixed(1)}%</strong>
                   <progress max="100" value={result.probabilities_percent?.[name] ?? 0} />
                 </div>
               ))}
 
               {(() => {
-                const rawCls = (result.predicted_class || "").trim().toLowerCase();
-                const primaryCls = CLASS_TO_RACK[rawCls]
-                  ? rawCls
-                  : Object.keys(objectCounts).find((k) => CLASS_TO_RACK[k]) || null;
-                const rackInfo = primaryCls ? CLASS_TO_RACK[primaryCls] : null;
-                if (!rackInfo) return null;
+                const hasForeign = detectedObjects.some((o) => !CLASS_TO_RACK[o.class_name]);
+                if (hasForeign) {
+                  return (
+                    <div
+                      role="alert"
+                      style={{
+                        marginTop: "1rem",
+                        padding: "0.85rem 1rem",
+                        borderRadius: "10px",
+                        border: "1px solid #fca5a5",
+                        background: "#fef2f2",
+                        color: "#991b1b",
+                        fontSize: "0.9rem",
+                      }}
+                    >
+                      <strong>Chặn điều phối an toàn (OOD):</strong> Phát hiện vật thể lạ ngoài 3 lớp chuẩn trên khay — vui lòng kiểm tra và lấy vật thể lạ ra trước khi giao hàng.
+                    </div>
+                  );
+                }
+
+                const validClasses = [...new Set(
+                  detectedObjects.map((o) => o.class_name).filter((c) => Boolean(CLASS_TO_RACK[c]))
+                )];
+                if (validClasses.length === 0) {
+                  const rawCls = (result.predicted_class || "").trim().toLowerCase();
+                  if (CLASS_TO_RACK[rawCls]) validClasses.push(rawCls);
+                }
+                if (validClasses.length === 0) return null;
+
+                const isMulti = validClasses.length >= 2;
+                const primaryCls = validClasses[0];
+                const rackInfo = CLASS_TO_RACK[primaryCls];
+
                 return (
                   <div
                     className="ai-wms-dispatch"
@@ -362,24 +415,60 @@ export default function AiRecognition() {
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem" }}>
                       <strong>Điều phối kho tự động (WMS → AMR-01)</strong>
                       <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "#0f766e", background: "#ccfbf1", padding: "0.15rem 0.5rem", borderRadius: "999px" }}>
-                        {rackInfo.code}
+                        {validClasses.map((c) => CLASS_TO_RACK[c].code).join(" → ")}
                       </span>
                     </div>
-                    <p className="muted-label" style={{ margin: "0 0 0.7rem" }}>
-                      Phân loại <strong>{primaryCls}</strong> → tự động giao về <strong>{rackInfo.label}</strong> và cộng tồn kho +1 khi hoàn thành.
-                    </p>
-                    <button
-                      className="primary-button"
-                      type="button"
-                      disabled={dispatchBusy}
-                      onClick={() => handleDispatchAmr(primaryCls)}
-                      style={{ width: "100%", justifyContent: "center" }}
-                    >
-                      <Send size={15} />{" "}
-                      {dispatchBusy
-                        ? "Đang tạo nhiệm vụ & gửi lệnh AMR-01…"
-                        : `Tạo nhiệm vụ & Giao về ${rackInfo.code} (AMR-01)`}
-                    </button>
+                    {isMulti ? (
+                      <>
+                        <p className="muted-label" style={{ margin: "0 0 0.7rem" }}>
+                          Phát hiện <strong>{validClasses.length} loại hàng</strong> — tự động tạo lộ trình tuần tự qua từng kệ và cộng tồn kho +1 sau mỗi lần dỡ hàng.
+                        </p>
+                        <button
+                          className="primary-button"
+                          type="button"
+                          disabled={dispatchBusy}
+                          onClick={() => handleDispatchBatchAmr(validClasses)}
+                          style={{ width: "100%", justifyContent: "center" }}
+                        >
+                          <Send size={15} />{" "}
+                          {dispatchBusy
+                            ? "Đang tạo lộ trình tuần tự cho AMR-01…"
+                            : `Giao tuần tự ${validClasses.length} kệ (${validClasses.map((c) => CLASS_TO_RACK[c].code).join(" → ")})`}
+                        </button>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.55rem" }}>
+                          {validClasses.map((cls) => (
+                            <button
+                              key={cls}
+                              className="secondary-button"
+                              type="button"
+                              disabled={dispatchBusy}
+                              onClick={() => handleDispatchAmr(cls)}
+                              style={{ flex: "1 1 140px", justifyContent: "center", fontSize: "0.82rem" }}
+                            >
+                              Chỉ giao {CLASS_TO_RACK[cls].viName} → {CLASS_TO_RACK[cls].code}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="muted-label" style={{ margin: "0 0 0.7rem" }}>
+                          Phân loại <strong>{rackInfo.viName}</strong> → tự động giao về <strong>{rackInfo.label}</strong> và cộng tồn kho +1 khi hoàn thành.
+                        </p>
+                        <button
+                          className="primary-button"
+                          type="button"
+                          disabled={dispatchBusy}
+                          onClick={() => handleDispatchAmr(primaryCls)}
+                          style={{ width: "100%", justifyContent: "center" }}
+                        >
+                          <Send size={15} />{" "}
+                          {dispatchBusy
+                            ? "Đang tạo nhiệm vụ & gửi lệnh AMR-01…"
+                            : `Tạo nhiệm vụ & Giao về ${rackInfo.code} (AMR-01)`}
+                        </button>
+                      </>
+                    )}
                     {dispatchError && (
                       <p className="ai-error" role="alert" style={{ marginTop: "0.5rem" }}>
                         {dispatchError}

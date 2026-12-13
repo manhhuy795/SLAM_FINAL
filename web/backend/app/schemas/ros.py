@@ -134,6 +134,10 @@ class RosStatusPayload(BaseModel):
     bridge_queue_age_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     scan_stale_sec: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     scan_offline_sec: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    # /imu/data freshness (web_bridge, HARDWARE only); imu_required = the EKF fuses it (USE_EKF=1).
+    imu_status: Literal["ONLINE", "OFFLINE"] | None = None
+    imu_age_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    imu_required: bool | None = None
     # Real-robot saved maps (web_bridge real_maps.py, HARDWARE only).
     active_map_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     slam_mode: Literal["mapping", "localization"] | None = None

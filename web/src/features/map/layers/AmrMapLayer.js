@@ -185,6 +185,7 @@ export function drawAmrMapLayer(
   scanPoints = null,
   stations = null,
   draft = null,
+  agvPose = null,
 ) {
   const width = Number(map.width);
   const height = Number(map.height);
@@ -347,6 +348,39 @@ export function drawAmrMapLayer(
       marker.y - Math.sin(pose.yaw) * scale,
     );
     context.stroke();
+  }
+
+  if (agvPose && Number.isFinite(agvPose.x) && Number.isFinite(agvPose.y)) {
+    const marker = worldToCanvas(map, agvPose.x, agvPose.y, width, height);
+    const scale = Math.max(8, Math.min(width, height) * 0.035);
+    const yaw = Number.isFinite(agvPose.yaw) ? agvPose.yaw : 0;
+
+    context.save();
+    context.fillStyle = "#17d6a4";
+    context.strokeStyle = "#052e27";
+    context.lineWidth = Math.max(1, Math.min(width, height) / 220);
+    context.beginPath();
+    context.arc(marker.x, marker.y, scale * 0.36, 0, Math.PI * 2);
+    context.fill();
+    context.stroke();
+
+    context.strokeStyle = "#17d6a4";
+    context.beginPath();
+    context.moveTo(marker.x, marker.y);
+    context.lineTo(
+      marker.x + Math.cos(yaw) * scale,
+      marker.y - Math.sin(yaw) * scale,
+    );
+    context.stroke();
+
+    if (!overlay) {
+      const fontSize = Math.max(6, Math.round(Math.min(width, height) / 26));
+      context.font = `bold ${fontSize}px monospace`;
+      context.textBaseline = "bottom";
+      context.fillStyle = "#a7f3d0";
+      context.fillText(agvPose.label || "AGV", marker.x + scale * 0.45, marker.y - 2);
+    }
+    context.restore();
   }
 
   return undefined;

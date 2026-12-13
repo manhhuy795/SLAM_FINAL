@@ -43,6 +43,7 @@ export default function Robots({
   const [alerts, setAlerts] = useState([]);
 
   const [tab, setTab] = useState('overview');
+  const [cameraMounted, setCameraMounted] = useState(false);
   const [agvState, setAgvState] = useState(null);
   const [agvError, setAgvError] = useState('');
   const [rosState, setRosState] = useState(null);
@@ -129,7 +130,12 @@ export default function Robots({
 
   useEffect(() => {
     setTab('overview');
+    setCameraMounted(false);
   }, [selectedRobotCode]);
+
+  useEffect(() => {
+    if (tab === 'camera') setCameraMounted(true);
+  }, [tab]);
 
   useEffect(() => {
     if (robot?.robot_type !== 'LINE') {
@@ -308,7 +314,7 @@ export default function Robots({
             {robots.map((item) => {
               const accent = getRobotAccent(item);
               const online = item.robot_type === 'LINE'
-                ? item.id === robot.id && !!agvState?.connected
+                ? (item.id === robot.id ? !!agvState?.connected : (item.status?.online ?? false))
                 : (item.id === robot.id ? amrLiveOnline : (item.status?.online ?? false));
 
               return (
@@ -444,7 +450,15 @@ export default function Robots({
 
           {tab === 'sensors' && <AmrTelemetryPanel robotId={robot.id} />}
 
-          {tab === 'camera' && <RobotCamera robot={robot} />}
+          {robot.robot_type === 'AMR' ? (
+            cameraMounted && (
+              <div style={tab === 'camera' ? undefined : { display: 'none' }} aria-hidden={tab !== 'camera'}>
+                <RobotCamera key={robot.id} robot={robot} />
+              </div>
+            )
+          ) : (
+            tab === 'camera' && <RobotCamera robot={robot} />
+          )}
 
           {tab === 'diagnostics' && (
             robot.robot_type === 'LINE' ? (

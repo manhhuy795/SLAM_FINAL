@@ -13,6 +13,7 @@ import {
 
 import {
   captureAndPredictAmrCamera,
+  dispatchBatchFromCv,
   dispatchFromCv,
   getAmrCameraConfig,
   getTasks,
@@ -23,7 +24,6 @@ import {
 import useRealMaps from '../../map/useRealMaps';
 import { isArenaMap, resolveCargoStations } from '../../map/realMapStations';
 import { subscribeRealtime } from '../../../services/realtime';
-import { computePlacementZonePx, DEFAULT_TRAY_CONFIG } from './trayOverlay';
 
 const DEFAULT_PI_CAMERA_URL = 'http://192.168.1.192:8081';
 
@@ -32,18 +32,21 @@ const SHELF_MAP = {
     rackCode: 'DE_DO_1',
     rackLabel: 'Kệ 1 — Hàng Điện tử',
     viName: 'Hình trụ (Cylinder)',
+    shortVi: 'Hình trụ',
     color: '#ea580c',
   },
   rectangular_box: {
     rackCode: 'DE_DO_2',
     rackLabel: 'Kệ 2 — Hàng Cơ khí',
     viName: 'Hộp chữ nhật (Box)',
+    shortVi: 'Hộp chữ nhật',
     color: '#16a34a',
   },
   triangular_prism: {
     rackCode: 'DE_DO_3',
     rackLabel: 'Kệ 3 — Dụng cụ',
     viName: 'Lăng trụ tam giác (Prism)',
+    shortVi: 'Lăng trụ',
     color: '#9333ea',
   },
 };
@@ -58,7 +61,8 @@ function getClassMeta(className) {
   return SHELF_MAP[className] || {
     rackCode: null,
     rackLabel: 'Chặn — Vật thể lạ (OOD)',
-    viName: className || 'Vật thể lạ',
+    viName: className === 'unknown' ? 'Vật thể lạ (OOD)' : (className || 'Vật thể lạ'),
+    shortVi: 'Vật thể lạ',
     color: '#dc2626',
   };
 }
@@ -72,15 +76,19 @@ function isActiveAmrTask(task, robotId) {
 export default function AmrCameraPanel({ robot }) {
   const [sourceMode, setSourceMode] = useState('pi'); // 'pi' | 'browser'
   const [cameraUrl, setCameraUrl] = useState(DEFAULT_PI_CAMERA_URL);
-  const [trayConfig, setTrayConfig] = useState(DEFAULT_TRAY_CONFIG);
-  const [liveSize, setLiveSize] = useState({ w: 1280, h: 720 });
   const [streamKey, setStreamKey] = useState(0);
   const [streamError, setStreamError] = useState('');
 
-  // Delivery gate options
+  // Delivery gate & hands-free auto-scan options
   const [requireUnloadVerify, setRequireUnloadVerify] = useState(true);
   const [autoReturnHome, setAutoReturnHome] = useState(true);
-  const [autoPollUnload, setAutoPollUnload] = useState(false);
+  const [autoScan, setAutoScan] = useState(true);
+  const [autoDispatchOnScan, setAutoDispatchOnScan] = useState(false);
+  const [autoPollUnload, setAutoPollUnload] = useState(true);
+  const [stableScanCount, setStableScanCount] = useState(0);
+  const [queuedStopsCount, setQueuedStopsCount] = useState(0);
+  const scanningRef = useRef(false);
+  const stableScanRef = useRef({ key: '', count: 0 });
 
   // Active task tracking (for ARRIVED_AT_DELIVERY proof-of-unload lock)
   const [activeTask, setActiveTask] = useState(null);
@@ -98,6 +106,7 @@ export default function AmrCameraPanel({ robot }) {
   const [snapshotUrl, setSnapshotUrl] = useState('');
   const [recognition, setRecognition] = useState(null);
   const [resolvedClass, setResolvedClass] = useState(null);
+  const [resolvedClasses, setResolvedClasses] = useState([]);
   const [blockReason, setBlockReason] = useState('');
   const [dispatchResult, setDispatchResult] = useState(null);
   const [error, setError] = useState('');
@@ -140,7 +149,6 @@ export default function AmrCameraPanel({ robot }) {
       .then((cfg) => {
         if (!active) return;
         if (cfg?.camera_url) setCameraUrl(cfg.camera_url);
-        if (cfg?.tray_config) setTrayConfig({ ...DEFAULT_TRAY_CONFIG, ...cfg.tray_config });
       })
       .catch(() => {});
     return () => { active = false; };
@@ -174,12 +182,12 @@ export default function AmrCameraPanel({ robot }) {
     };
   }, [robot?.id]);
 
-  // Turn off auto-poll once the task leaves ARRIVED_AT_DELIVERY
+  // Auto-enable hands-free unload polling whenever AMR arrives at a delivery rack
   useEffect(() => {
-    if (activeTask?.status !== 'ARRIVED_AT_DELIVERY') {
-      setAutoPollUnload(false);
+    if (activeTask?.status === 'ARRIVED_AT_DELIVERY') {
+      setAutoPollUnload(true);
     }
-  }, [activeTask?.status]);
+  }, [activeTask?.id, activeTask?.status]);
 
   function stopBrowserCam() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -240,17 +248,24 @@ export default function AmrCameraPanel({ robot }) {
       });
       setSnapshotUrl(res.image_data_url || '');
       setRecognition(res.recognition || null);
-      setResolvedClass(res.resolved_class || null);
+      const nextClasses = Array.isArray(res.resolved_classes) && res.resolved_classes.length > 0
+        ? res.resolved_classes
+        : (res.resolved_class ? [res.resolved_class] : []);
+      setResolvedClass(nextClasses[0] || null);
+      setResolvedClasses(nextClasses);
       setBlockReason(res.block_reason || '');
       setDispatchResult(res.dispatch || null);
-      if (roomMode && autoDispatch && res.resolved_class) {
-        await deliverToStation(res.resolved_class);
+      if (roomMode && autoDispatch && nextClasses.length > 0) {
+        await deliverToStation(nextClasses[0]);
       }
       if (res.dispatch?.task && isActiveAmrTask(res.dispatch.task, robot?.id)) {
         setActiveTask(res.dispatch.task);
+        setQueuedStopsCount(Number(res.dispatch?.queued_count || 0));
       }
+      return { nextClasses, blockReason: res.block_reason || '', dispatched: Boolean(res.dispatch?.dispatched) };
     } catch (err) {
       setError(err.message || 'Lỗi chụp ảnh / nhận diện từ camera Pi 5.');
+      return null;
     } finally {
       setBusy(false);
     }
@@ -276,30 +291,30 @@ export default function AmrCameraPanel({ robot }) {
       const uniqueKnown = [...new Set(detected.map((o) => o.class_name).filter((c) => SHELF_MAP[c]))];
       const hasLowConf = Boolean(rec?.needs_review) || detected.some((o) => o.needs_review);
 
-      let nextClass = null;
+      let nextClasses = [];
       let reason = '';
       if (detected.length === 0) {
         reason = 'Không phát hiện vật phẩm nào trên khay.';
       } else if (unknowns.length > 0) {
         reason = 'Phát hiện VẬT THỂ LẠ (ngoài 3 lớp chuẩn) — chặn điều phối để kiểm tra an toàn!';
-      } else if (uniqueKnown.length > 1) {
-        reason = `Phát hiện nhiều loại hàng trên khay (${uniqueKnown.join(', ')}) — vui lòng chọn kệ thủ công.`;
       } else if (hasLowConf) {
         const minConf = Math.min(...detected.map((o) => Number(o.confidence_percent || 0)));
         reason = `Có vật phẩm nhận diện chưa đủ tin cậy (${minConf.toFixed(1)}%) — cần người vận hành xác nhận.`;
       } else {
-        nextClass = uniqueKnown[0];
+        nextClasses = uniqueKnown;
       }
 
+      const nextClass = nextClasses[0] || null;
       setResolvedClass(nextClass);
+      setResolvedClasses(nextClasses);
       setBlockReason(reason);
 
-      if (autoDispatch && nextClass && roomMode) {
-        await deliverToStation(nextClass);
-      } else if (autoDispatch && nextClass) {
+      if (autoDispatch && nextClasses.length > 0 && roomMode) {
+        await deliverToStation(nextClasses[0]);
+      } else if (autoDispatch && nextClasses.length === 1) {
         const conf = Math.max(...detected.map((o) => Number(o.confidence_percent || 0)));
         const disp = await dispatchFromCv({
-          predicted_class: nextClass,
+          predicted_class: nextClasses[0],
           confidence_percent: conf,
           auto_navigate: true,
           require_unload_verification: requireUnloadVerify,
@@ -309,9 +324,69 @@ export default function AmrCameraPanel({ robot }) {
         if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
           setActiveTask(disp.task);
         }
+      } else if (autoDispatch && nextClasses.length >= 2) {
+        const confsByClass = {};
+        for (const obj of detected) {
+          const c = obj.class_name;
+          const v = Number(obj.confidence_percent || 0);
+          if (SHELF_MAP[c] && (confsByClass[c] == null || v > confsByClass[c])) {
+            confsByClass[c] = v;
+          }
+        }
+        const disp = await dispatchBatchFromCv({
+          predicted_classes: nextClasses,
+          confidences_by_class: confsByClass,
+          auto_navigate: true,
+          require_unload_verification: requireUnloadVerify,
+          robot_id: robot?.id ?? null,
+        });
+        setDispatchResult(disp);
+        if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
+          setActiveTask(disp.task);
+          setQueuedStopsCount(Number(disp?.queued_count || 0));
+        }
       }
+      return { nextClasses, blockReason: reason, dispatched: Boolean(autoDispatch && nextClasses.length > 0) };
     } catch (err) {
       setError(err.message || 'Lỗi nhận diện từ webcam máy tính.');
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBatchDispatch(classes) {
+    if (!Array.isArray(classes) || classes.length === 0) return;
+    setBusy(true);
+    setError('');
+    setVerifyResult(null);
+    try {
+      if (roomMode) {
+        await deliverToStation(classes[0]);
+        return;
+      }
+      const confsByClass = {};
+      for (const obj of recognition?.detected_objects || []) {
+        const c = obj.class_name;
+        const v = Number(obj.confidence_percent || 0);
+        if (SHELF_MAP[c] && (confsByClass[c] == null || v > confsByClass[c])) {
+          confsByClass[c] = v;
+        }
+      }
+      const disp = await dispatchBatchFromCv({
+        predicted_classes: classes,
+        confidences_by_class: confsByClass,
+        auto_navigate: true,
+        require_unload_verification: requireUnloadVerify,
+        robot_id: robot?.id ?? null,
+      });
+      setDispatchResult(disp);
+      if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
+        setActiveTask(disp.task);
+        setQueuedStopsCount(Number(disp?.queued_count || 0));
+      }
+    } catch (err) {
+      setError(err.message || 'Không thể gửi lộ trình giao tuần tự nhiều kệ.');
     } finally {
       setBusy(false);
     }
@@ -336,6 +411,7 @@ export default function AmrCameraPanel({ robot }) {
       setDispatchResult(disp);
       if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
         setActiveTask(disp.task);
+        setQueuedStopsCount(0);
       }
     } catch (err) {
       setError(err.message || 'Không thể gửi lệnh giao hàng về kệ.');
@@ -380,7 +456,12 @@ export default function AmrCameraPanel({ robot }) {
       if (res.recognition) setRecognition(res.recognition);
       if (res.verified) {
         setAutoPollUnload(false);
-        setActiveTask(null);
+        setQueuedStopsCount(Number(res.remaining_queued_stops || 0));
+        if (res.next_task && isActiveAmrTask(res.next_task, robot?.id)) {
+          setActiveTask(res.next_task);
+        } else {
+          setActiveTask(null);
+        }
       }
     } catch (err) {
       setError(err.message || 'Lỗi kiểm tra xác minh dỡ hàng.');
@@ -388,9 +469,9 @@ export default function AmrCameraPanel({ robot }) {
       verifyingRef.current = false;
       setVerifyBusy(false);
     }
-  }, [activeTask, autoReturnHome, browserCamOn, sourceMode]);
+  }, [activeTask, autoReturnHome, browserCamOn, sourceMode, robot?.id]);
 
-  // Optional hands-free polling every 2.5s while locked at shelf
+  // Hands-free polling every 2.5s while locked at shelf
   useEffect(() => {
     if (!autoPollUnload || activeTask?.status !== 'ARRIVED_AT_DELIVERY') return undefined;
     const timer = window.setInterval(() => {
@@ -399,12 +480,66 @@ export default function AmrCameraPanel({ robot }) {
     return () => window.clearInterval(timer);
   }, [autoPollUnload, activeTask?.status, handleVerifyUnload]);
 
+  // Continuous hands-free tray auto-scan every 2.5s while robot is idle (no active task)
+  const autoScanTickRef = useRef(null);
+  autoScanTickRef.current = async () => {
+    if (scanningRef.current || busy || activeTask) return;
+    if (sourceMode === 'pi' && streamError) return;
+    if (sourceMode === 'browser' && !browserCamOn) return;
+    scanningRef.current = true;
+    try {
+      const outcome = sourceMode === 'pi'
+        ? await runPiCapture(false)
+        : await runBrowserCapture(false);
+      if (!outcome || !autoDispatchOnScan) {
+        stableScanRef.current = { key: '', count: 0 };
+        setStableScanCount(0);
+        return;
+      }
+      if (outcome.blockReason || !outcome.nextClasses || outcome.nextClasses.length === 0) {
+        stableScanRef.current = { key: '', count: 0 };
+        setStableScanCount(0);
+        return;
+      }
+      const sig = outcome.nextClasses.join(',');
+      if (stableScanRef.current.key === sig) {
+        stableScanRef.current.count += 1;
+      } else {
+        stableScanRef.current = { key: sig, count: 1 };
+      }
+      setStableScanCount(stableScanRef.current.count);
+      if (stableScanRef.current.count >= 2) {
+        stableScanRef.current = { key: '', count: 0 };
+        setStableScanCount(0);
+        if (outcome.nextClasses.length === 1) {
+          await handleManualDispatch(outcome.nextClasses[0]);
+        } else {
+          await handleBatchDispatch(outcome.nextClasses);
+        }
+      }
+    } finally {
+      scanningRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!autoScan || activeTask) {
+      stableScanRef.current = { key: '', count: 0 };
+      setStableScanCount(0);
+      return undefined;
+    }
+    if (sourceMode === 'browser' && !browserCamOn) return undefined;
+    if (sourceMode === 'pi' && streamError) return undefined;
+    const timer = window.setInterval(() => {
+      autoScanTickRef.current?.();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [autoScan, activeTask, sourceMode, browserCamOn, streamError]);
+
   const cleanPiUrl = (cameraUrl || DEFAULT_PI_CAMERA_URL).trim().replace(/\/$/, '');
   const detectedObjects = recognition?.detected_objects || [];
   const imgW = recognition?.image_width || 1280;
   const imgH = recognition?.image_height || 720;
-  const liveZone = computePlacementZonePx(liveSize.w, liveSize.h, trayConfig);
-  const resultZone = recognition?.placement_zone_px || computePlacementZonePx(imgW, imgH, trayConfig);
 
   const activeRackCode = activeTask?.dropoff_location_code || activeTask?.dropoff_location?.code || '';
   const expectedClass = RACK_TO_CLASS[activeRackCode] || null;
@@ -507,7 +642,10 @@ export default function AmrCameraPanel({ robot }) {
           }}
         >
           <strong>{activeTask.task_code}</strong> đang di chuyển tới <strong>{activeRackCode || 'kệ đích'}</strong>...
-          Khi tới nơi, khung xác minh dỡ hàng sẽ tự động mở khóa bên trên.
+          {queuedStopsCount > 0 && (
+            <span> (Còn <strong>{queuedStopsCount}</strong> kệ tiếp theo trong lộ trình tuần tự.)</span>
+          )}{' '}
+          Khi tới nơi, hệ thống sẽ tự động quét xác minh dỡ hàng.
         </div>
       )}
 
@@ -572,7 +710,35 @@ export default function AmrCameraPanel({ robot }) {
           )}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12px', alignItems: 'center' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontWeight: 600, color: autoScan ? '#0f766e' : undefined }}>
+            <input
+              type="checkbox"
+              checked={autoScan}
+              onChange={(e) => {
+                setAutoScan(e.target.checked);
+                if (!e.target.checked) setAutoDispatchOnScan(false);
+              }}
+            />
+            Tự động quét nhận diện (2.5s)
+          </label>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              cursor: autoScan ? 'pointer' : 'not-allowed',
+              opacity: autoScan ? 1 : 0.5,
+            }}
+          >
+            <input
+              type="checkbox"
+              disabled={!autoScan}
+              checked={autoDispatchOnScan}
+              onChange={(e) => setAutoDispatchOnScan(e.target.checked)}
+            />
+            Tự động xuất phát khi ổn định 2 lần quét (rảnh tay)
+          </label>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
             <input
               type="checkbox"
@@ -631,39 +797,9 @@ export default function AmrCameraPanel({ robot }) {
                   key={streamKey}
                   src={`${cleanPiUrl}/stream`}
                   alt="Live webcam tầng 3 AMR-01"
-                  onLoad={(e) => {
-                    const nw = e.currentTarget.naturalWidth;
-                    const nh = e.currentTarget.naturalHeight;
-                    if (nw > 0 && nh > 0) setLiveSize({ w: nw, h: nh });
-                  }}
                   onError={() => setStreamError('offline')}
                   style={{ display: 'block', width: '100%', maxHeight: '260px', objectFit: 'contain' }}
                 />
-                <svg
-                  viewBox={`0 0 ${liveSize.w} ${liveSize.h}`}
-                  preserveAspectRatio="xMidYMid meet"
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-                >
-                  <rect
-                    x={liveZone.x1}
-                    y={liveZone.y1}
-                    width={liveZone.width}
-                    height={liveZone.height}
-                    fill="none"
-                    stroke="#ef4444"
-                    strokeWidth={Math.max(2, liveSize.w / 320)}
-                    strokeDasharray={`${Math.max(8, liveSize.w / 80)} ${Math.max(5, liveSize.w / 140)}`}
-                  />
-                  <text
-                    x={liveZone.x1 + 8}
-                    y={Math.max(18, liveZone.y1 + Math.max(16, liveSize.w / 45))}
-                    fill="#ef4444"
-                    fontSize={Math.max(12, liveSize.w / 48)}
-                    fontWeight="bold"
-                  >
-                    Vùng đặt hàng {trayConfig.ZONE_WIDTH_CM}×{trayConfig.ZONE_DEPTH_CM} cm (tối đa {trayConfig.MAX_ITEMS_PER_TRIP} vật)
-                  </text>
-                </svg>
               </div>
             )
           ) : (
@@ -683,11 +819,6 @@ export default function AmrCameraPanel({ robot }) {
                   autoPlay
                   muted
                   playsInline
-                  onLoadedMetadata={(e) => {
-                    const vw = e.currentTarget.videoWidth;
-                    const vh = e.currentTarget.videoHeight;
-                    if (vw > 0 && vh > 0) setLiveSize({ w: vw, h: vh });
-                  }}
                   style={{
                     display: 'block',
                     width: '100%',
@@ -695,22 +826,6 @@ export default function AmrCameraPanel({ robot }) {
                     objectFit: 'contain',
                   }}
                 />
-                <svg
-                  viewBox={`0 0 ${liveSize.w} ${liveSize.h}`}
-                  preserveAspectRatio="xMidYMid meet"
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
-                >
-                  <rect
-                    x={liveZone.x1}
-                    y={liveZone.y1}
-                    width={liveZone.width}
-                    height={liveZone.height}
-                    fill="none"
-                    stroke="#ef4444"
-                    strokeWidth={Math.max(2, liveSize.w / 320)}
-                    strokeDasharray={`${Math.max(8, liveSize.w / 80)} ${Math.max(5, liveSize.w / 140)}`}
-                  />
-                </svg>
               </div>
               {!browserCamOn && (
                 <div className="camera-placeholder" style={{ minHeight: '210px' }}>
@@ -728,10 +843,10 @@ export default function AmrCameraPanel({ robot }) {
               className="secondary-button"
               disabled={busy}
               onClick={() => (sourceMode === 'pi' ? runPiCapture(false) : runBrowserCapture(false))}
-              style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+              style={{ flex: '1 1 150px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
             >
               <ScanSearch size={15} />
-              {busy ? 'Đang xử lý...' : 'Chụp & Nhận diện AI'}
+              {busy ? 'Đang quét...' : 'Chụp & Nhận diện AI'}
             </button>
             <button
               type="button"
@@ -739,18 +854,36 @@ export default function AmrCameraPanel({ robot }) {
               disabled={busy || Boolean(activeTask)}
               title={activeTask ? 'Đang có nhiệm vụ chưa hoàn tất / chưa xác minh dỡ hàng' : undefined}
               onClick={() => (sourceMode === 'pi' ? runPiCapture(true) : runBrowserCapture(true))}
-              style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+              style={{ flex: '1 1 150px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
             >
               <Navigation size={15} />
-              {busy ? 'Đang chạy...' : 'Nhận diện & Giao về kệ'}
+              {busy ? 'Đang chạy...' : 'Nhận diện & Giao kệ'}
             </button>
           </div>
         </div>
 
         {/* Annotated CV snapshot */}
         <div style={{ border: '1px solid rgba(148,163,184,0.35)', borderRadius: '10px', padding: '10px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '12px' }}>
-            <strong>Kết quả nhận diện (CV Ver3)</strong>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px', fontSize: '12px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <strong>Kết quả nhận diện (CV Ver3)</strong>
+              {autoScan && !activeTask && (
+                <span
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    background: 'rgba(13, 148, 136, 0.14)',
+                    color: '#0f766e',
+                  }}
+                >
+                  {autoDispatchOnScan && stableScanCount > 0
+                    ? `Tự động quét · Ổn định ${stableScanCount}/2`
+                    : 'Đang tự động quét'}
+                </span>
+              )}
+            </div>
             {recognition?.inference_time_ms != null && (
               <span className="mono">{recognition.inference_time_ms} ms · {detectedObjects.length} vật thể</span>
             )}
@@ -768,21 +901,15 @@ export default function AmrCameraPanel({ robot }) {
                 preserveAspectRatio="xMidYMid meet"
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}
               >
-                {resultZone.width > 0 && resultZone.height > 0 && (
-                  <rect
-                    x={resultZone.x1}
-                    y={resultZone.y1}
-                    width={resultZone.width}
-                    height={resultZone.height}
-                    fill="none"
-                    stroke="#ef4444"
-                    strokeWidth={Math.max(2, imgW / 320)}
-                    strokeDasharray={`${Math.max(8, imgW / 80)} ${Math.max(5, imgW / 140)}`}
-                  />
-                )}
                 {detectedObjects.map((obj) => {
                   const [x1, y1, x2, y2] = obj.bbox_xyxy || [0, 0, 0, 0];
                   const meta = classMeta(obj.class_name);
+                  const fontSize = Math.max(12, Math.round(imgW / 40));
+                  const badgeH = fontSize + 10;
+                  const labelText = `${meta.shortVi || obj.class_name} (${Math.round(Number(obj.confidence_percent || 0))}%)`;
+                  const badgeW = Math.min(imgW - 4, Math.max(88, Math.round(labelText.length * fontSize * 0.58 + 14)));
+                  const badgeX = Math.max(2, Math.min(x1, imgW - badgeW - 2));
+                  const badgeY = y1 >= badgeH + 2 ? y1 - badgeH : Math.min(imgH - badgeH - 2, y1 + 2);
                   return (
                     <g key={obj.id}>
                       <rect
@@ -795,20 +922,21 @@ export default function AmrCameraPanel({ robot }) {
                         strokeWidth={Math.max(2, imgW / 220)}
                       />
                       <rect
-                        x={x1}
-                        y={Math.max(0, y1 - 24)}
-                        width={Math.min(imgW - x1, 210)}
-                        height={24}
+                        x={badgeX}
+                        y={badgeY}
+                        width={badgeW}
+                        height={badgeH}
+                        rx={3}
                         fill={meta.color}
                       />
                       <text
-                        x={x1 + 5}
-                        y={Math.max(16, y1 - 7)}
+                        x={badgeX + 6}
+                        y={badgeY + fontSize + 2}
                         fill="#ffffff"
-                        fontSize={Math.max(12, imgW / 44)}
+                        fontSize={fontSize}
                         fontWeight="bold"
                       >
-                        {obj.class_name} ({obj.confidence_percent}%)
+                        {labelText}
                       </text>
                     </g>
                   );
@@ -823,7 +951,7 @@ export default function AmrCameraPanel({ robot }) {
             </div>
           )}
 
-          {/* Non-blocking framing warnings (border touch / placement zone / max items) */}
+          {/* Non-blocking framing warnings (border touch / max items) */}
           {recognition && (recognition.touches_border || recognition.placement_warning) && (
             <div style={{ marginTop: '8px', display: 'grid', gap: '6px', fontSize: '12px' }}>
               {recognition.touches_border && (
@@ -840,7 +968,7 @@ export default function AmrCameraPanel({ robot }) {
                   }}
                 >
                   <AlertTriangle size={14} />
-                  <span>{recognition.border_warning || 'Vật nằm sát mép ảnh — đặt lại vào giữa khung đỏ'}</span>
+                  <span>{recognition.border_warning || 'Vật nằm sát mép ảnh — dời vào giữa khay'}</span>
                 </div>
               )}
               {recognition.placement_warning && (
@@ -863,24 +991,94 @@ export default function AmrCameraPanel({ robot }) {
             </div>
           )}
 
-          {/* Detection summary & manual dispatch button */}
+          {/* Detection summary & sequential / manual dispatch buttons */}
           {recognition && !verifyResult && (
             <div style={{ marginTop: '10px', display: 'grid', gap: '8px', fontSize: '13px' }}>
               {blockReason ? (
+                (() => {
+                  const isEmptyTray = detectedObjects.length === 0;
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        background: isEmptyTray ? 'rgba(148, 163, 184, 0.14)' : 'rgba(239, 68, 68, 0.12)',
+                        border: isEmptyTray ? '1px solid rgba(148, 163, 184, 0.45)' : '1px solid rgba(239, 68, 68, 0.45)',
+                        color: isEmptyTray ? '#475569' : '#991b1b',
+                      }}
+                    >
+                      {isEmptyTray ? <ScanSearch size={16} /> : <AlertTriangle size={16} />}
+                      <span>
+                        {isEmptyTray
+                          ? 'Khay đang trống — đặt vật phẩm lên khay để hệ thống tự nhận diện.'
+                          : blockReason}
+                      </span>
+                    </div>
+                  );
+                })()
+              ) : resolvedClasses.length >= 2 ? (
                 <div
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
+                    display: 'grid',
                     gap: '8px',
-                    padding: '8px 10px',
+                    padding: '9px 11px',
                     borderRadius: '8px',
-                    background: 'rgba(239, 68, 68, 0.12)',
-                    border: '1px solid rgba(239, 68, 68, 0.45)',
-                    color: '#991b1b',
+                    background: 'rgba(34, 197, 94, 0.10)',
+                    border: '1px solid rgba(34, 197, 94, 0.4)',
+                    color: '#166534',
                   }}
                 >
-                  <AlertTriangle size={16} />
-                  <span>{blockReason}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <span>
+                      <CheckCircle2 size={15} style={{ verticalAlign: 'middle', marginRight: '6px' }} />
+                      Lộ trình <strong>{resolvedClasses.length} kệ</strong>:{' '}
+                      {resolvedClasses.map((cls, idx) => (
+                        <span key={cls}>
+                          {idx > 0 ? ' → ' : ''}
+                          <strong>{classMeta(cls).rackCode || cls}</strong> ({classMeta(cls).viName})
+                        </span>
+                      ))}
+                    </span>
+                    {!dispatchResult && !activeTask && !roomMode && (
+                      <button
+                        type="button"
+                        className="primary-button"
+                        disabled={busy}
+                        onClick={() => handleBatchDispatch(resolvedClasses)}
+                        style={{ fontSize: '12px', padding: '5px 10px' }}
+                      >
+                        Giao tuần tự ({resolvedClasses.map((c) => classMeta(c).rackCode).join(' → ')})
+                      </button>
+                    )}
+                  </div>
+                  {!dispatchResult && !activeTask && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                      <span style={{ fontSize: '12px', color: '#14532d' }}>Hoặc chọn kệ thủ công:</span>
+                      {resolvedClasses.map((cls) => {
+                        const meta = classMeta(cls);
+                        return (
+                          <button
+                            key={cls}
+                            type="button"
+                            className="secondary-button"
+                            disabled={busy || (roomMode && !cargoStations[cls])}
+                            onClick={() => handleManualDispatch(cls)}
+                            style={{
+                              fontSize: '12px',
+                              padding: '4px 9px',
+                              borderColor: `${meta.color}88`,
+                              color: meta.color,
+                            }}
+                          >
+                            Giao {meta.viName} → {meta.rackCode || '—'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ) : resolvedClass && (
                 <div

@@ -28,6 +28,7 @@ from app.api.routes.planning import router as planning_router
 from app.api.routes.cv import router as cv_router
 from app.api.routes.inventory import router as inventory_router
 from app.api.routes.fleet import router as fleet_router, ws_router as fleet_ws_router
+from app.api.routes.agv_iot import router as agv_iot_router, ws_router as agv_iot_ws_router
 from app.services.inventory import ensure_location_inventory_columns
 
 
@@ -158,6 +159,8 @@ app.include_router(agv_router, prefix="/api")
 app.include_router(inventory_router, prefix="/api")
 app.include_router(fleet_router, prefix="/api")
 app.include_router(fleet_ws_router)
+app.include_router(agv_iot_router)
+app.include_router(agv_iot_ws_router)
 
 from app.api.routes.vision_test import router as vision_test_router
 app.include_router(vision_test_router, prefix="/api")

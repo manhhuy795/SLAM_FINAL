@@ -341,9 +341,17 @@ export default function FleetCoordinationPanel() {
               </strong>
             </div>
             <div className="robot-info-row">
-              <span>Pin / Điện áp</span>
+              <span>Tốc độ / Chặng</span>
               <strong className="mono">
-                {agv.connected ? `${agv.battery_pct}% (${agv.voltage} V)` : '—'}
+                {agv.connected ? `${Number(agv.speed || 0).toFixed(1)} cm/s · ${agv.leg || '—'}` : '—'}
+              </strong>
+            </div>
+            <div className="robot-info-row">
+              <span>Pin / Điện áp / Dòng</span>
+              <strong className="mono">
+                {agv.connected
+                  ? `${agv.battery_pct}% (${agv.voltage} V${agv.current ? ` · ${agv.current} A` : ''})`
+                  : '—'}
               </strong>
             </div>
           </div>
@@ -374,6 +382,22 @@ export default function FleetCoordinationPanel() {
               <Square size={13} style={{ marginRight: '4px' }} />
               Dừng AGV
             </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={Boolean(busyKey)}
+              onClick={() => runAction('agv_reset_odom', () => sendFleetAgvCommand({ action: 'reset_odom' }))}
+            >
+              Đặt lại gốc
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={Boolean(busyKey)}
+              onClick={() => runAction('agv_calib_gyro', () => sendFleetAgvCommand({ action: 'calibrate_gyro' }))}
+            >
+              Hiệu chuẩn Gyro
+            </button>
           </div>
         </section>
       </div>
@@ -395,7 +419,7 @@ export default function FleetCoordinationPanel() {
           Ngưỡng an toàn: Yield ≤ {thresholds.yield_m ?? 0.46}m | Critical ≤ {thresholds.critical_m ?? 0.4}m | AGV Stop ≤ {thresholds.agv_immediate_stop_m ?? 0.36}m | Resume ≥ {thresholds.resume_m ?? 0.54}m | CENTER R={thresholds.center_mutex_m ?? 0.35}m | LiDAR &gt; {thresholds.lidar_min_obstacle_m ?? 0.17}m
         </span>
         <span>
-          AGV Endpoint: POST /api/fleet/agv/telemetry · WS /ws/fleet/agv
+          AGV ESP32-S3: WS /ws/agv · POST /api/telemetry (HMAC-SHA256) · Legacy: /ws/fleet/agv
         </span>
       </div>
     </div>
