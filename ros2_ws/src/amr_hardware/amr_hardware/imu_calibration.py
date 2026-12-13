@@ -90,3 +90,24 @@ class GyroBiasTracker:
         if abs(corrected) < self.stationary_deadband_rad_s:
             return 0.0
         return corrected
+
+
+IMU_STREAM_TIMEOUT_S = 1.0
+IMU_STREAM_GRACE_S = 3.0
+
+
+def imu_stream_state(enabled, connected, connect_time, last_imu_time, now,
+                     timeout=IMU_STREAM_TIMEOUT_S, grace=IMU_STREAM_GRACE_S):
+    """(online, age_s) of the firmware IMU stream.
+
+    online is None when the stream is not expected (IMU disabled, serial down, or still inside
+    the post-connect grace period); otherwise True/False. The firmware calibrates the MPU6050
+    once at ESP32 boot and never streams IMU if that fails (robot moved during reset, I2C fault).
+    """
+    if not enabled or not connected or connect_time is None:
+        return None, None
+    ref = last_imu_time if last_imu_time is not None else connect_time
+    age = max(0.0, now - ref)
+    if last_imu_time is None and now - connect_time < grace:
+        return None, age
+    return age <= timeout, age

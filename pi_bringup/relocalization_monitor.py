@@ -78,18 +78,34 @@ def match_ratio(mask, res, ox, oy, pose, pts, min_points=30):
     return float(_ratios(mask, res, ox, oy, pts, np.array([pose[0]]), np.array([pose[1]]), pose[2])[0])
 
 
-def local_search(mask, res, ox, oy, pose, pts, xy=0.20, xy_step=0.05, yaw=0.30, yaw_step=0.05):
-    """Bounded grid search around pose; returns (best_pose, best_ratio)."""
-    offs = np.arange(-xy, xy + 1e-9, xy_step)
-    gx, gy = np.meshgrid(pose[0] + offs, pose[1] + offs)
-    xs, ys = gx.ravel(), gy.ravel()
-    best, best_r = tuple(pose), -1.0
-    for dyaw in np.arange(-yaw, yaw + 1e-9, yaw_step):
-        r = _ratios(mask, res, ox, oy, pts, xs, ys, pose[2] + dyaw)
-        i = int(np.argmax(r))
-        if r[i] > best_r + 1e-9 or (abs(r[i] - best_r) <= 1e-9 and abs(dyaw) < 1e-9):
-            best, best_r = (float(xs[i]), float(ys[i]), float(pose[2] + dyaw)), float(r[i])
-    return best, best_r
+def local_search(mask, res, ox, oy, pose, pts, xy=0.35, xy_step=0.05, yaw=0.70, yaw_step=0.05):
+    """Bounded two-stage (coarse-to-fine) grid search around pose; returns (best_pose, best_ratio).
+
+    Default window (+-0.35 m, +-0.70 rad ~= +-40 deg) is wide enough to recover a 30-40 deg
+    spin yaw loss while staying fast via coarse-to-fine refinement.
+    """
+    def _grid(center, r_xy, s_xy, r_yaw, s_yaw):
+        offs = np.arange(-r_xy, r_xy + 1e-9, s_xy) if r_xy > 0 else np.array([0.0])
+        gx, gy = np.meshgrid(center[0] + offs, center[1] + offs)
+        xs, ys = gx.ravel(), gy.ravel()
+        yaws = np.arange(-r_yaw, r_yaw + 1e-9, s_yaw) if r_yaw > 0 else np.array([0.0])
+        best, best_r = tuple(center), -1.0
+        for dyaw in yaws:
+            r = _ratios(mask, res, ox, oy, pts, xs, ys, center[2] + dyaw)
+            i = int(np.argmax(r))
+            if r[i] > best_r + 1e-9 or (abs(r[i] - best_r) <= 1e-9 and abs(dyaw) < 1e-9):
+                best, best_r = (float(xs[i]), float(ys[i]), float(center[2] + dyaw)), float(r[i])
+        return best, best_r
+
+    # Use coarse-to-fine when the search volume is large so runtime stays low on Raspberry Pi.
+    if xy > 0.25 or yaw > 0.35:
+        c_xy_step = max(float(xy_step), 0.07)
+        c_yaw_step = max(float(yaw_step), 0.07)
+        coarse, _ = _grid(pose, xy, c_xy_step, yaw, c_yaw_step)
+        fine_xy = min(xy, c_xy_step)
+        fine_yaw = min(yaw, c_yaw_step)
+        return _grid(coarse, fine_xy, xy_step, fine_yaw, yaw_step)
+    return _grid(pose, xy, xy_step, yaw, yaw_step)
 
 
 def main():
@@ -125,6 +141,8 @@ def main():
             self.max_attempts = int(p("max_attempts", 5))
             self.reloc_min_ratio = float(p("reloc_min_ratio", 0.60))
             self.reloc_min_gain = float(p("reloc_min_gain", 0.15))
+            self.search_xy_m = float(p("search_xy_m", 0.35))
+            self.search_yaw_rad = float(p("search_yaw_rad", 0.70))
 
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -202,7 +220,10 @@ def main():
                     and now - self.last_reloc >= self.cooldown_s and self.attempts < self.max_attempts):
                 self.last_reloc = now
                 self.attempts += 1
-                best, best_r = local_search(mask, res, ox, oy, laser, pts)
+                best, best_r = local_search(
+                    mask, res, ox, oy, laser, pts,
+                    xy=self.search_xy_m, yaw=self.search_yaw_rad,
+                )
                 health["reloc_attempts"] = self.attempts
                 health["reloc_best_ratio"] = round(best_r, 3)
                 base = self._lookup("map", "base_link")

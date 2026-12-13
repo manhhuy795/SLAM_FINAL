@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Normalize LDLiDAR LD14 variable-length scans into fixed 360-beam /scan_fixed."""
+from __future__ import annotations
+
 import math
 import numpy as np
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import LaserScan
 
 TWO_PI = 2.0 * math.pi
 
@@ -42,8 +39,17 @@ def normalize_scan_arrays(
     min_intensity: float = 15.0,
     n: int = 360,
     exclude_sectors=None,
+    mount_yaw_rad: float = 0.0,
+    mount_x_m: float = 0.0,
+    mount_y_m: float = 0.0,
 ):
-    """Vectorized 360-beam binning + intensity gate + 1-2 beam phantom cluster filter."""
+    """Vectorized 360-beam binning + intensity gate + 1-2 beam phantom cluster filter.
+
+    mount_*: where the LiDAR really sits relative to the pose declared in TF (start_robot.sh
+    LIDAR_X/Y/YAW). Beams are re-projected to the declared pose, so /scan_fixed is correct in
+    that frame. Do NOT change the TF instead: slam_toolbox applies a new laser offset to every
+    scan of the saved posegraph and smears the map. exclude_sectors are output angles.
+    """
     eff_range_min = max(float(range_min), float(min_range_m))
     angle_inc_out = TWO_PI / n
 
@@ -59,7 +65,12 @@ def normalize_scan_arrays(
         valid_idx = np.flatnonzero(valid_mask)
         if valid_idx.size > 0:
             r_valid = raw[valid_idx]
-            ang = np.mod(float(angle_min) + valid_idx * float(angle_increment), TWO_PI)
+            ang = float(angle_min) + valid_idx * float(angle_increment) + float(mount_yaw_rad)
+            if mount_x_m or mount_y_m:
+                px = r_valid * np.cos(ang) + float(mount_x_m)
+                py = r_valid * np.sin(ang) + float(mount_y_m)
+                r_valid, ang = np.hypot(px, py), np.arctan2(py, px)
+            ang = np.mod(ang, TWO_PI)
             bins = np.floor(ang / angle_inc_out + 0.5).astype(np.int64) % n
 
             # Sort descending by (range, index) so smallest range (and earliest index on tie)
@@ -112,61 +123,129 @@ def normalize_scan_arrays(
     return eff_range_min, angle_inc_out, ranges.tolist(), intens.tolist()
 
 
-class ScanFix(Node):
-    def __init__(self):
-        super().__init__("scan_fix")
-        # Ignore self-reflections / chassis standoffs within 0.16 m and 1-2 beam phantom clusters.
-        self.declare_parameter("min_range_m", 0.16)
-        self.declare_parameter("speckle_max_diff_m", 0.12)
-        self.declare_parameter("min_intensity", 15.0)
-        self.declare_parameter("exclude_sectors", "")
-        self.min_range_m = float(self.get_parameter("min_range_m").value)
-        self.speckle_max_diff_m = float(self.get_parameter("speckle_max_diff_m").value)
-        self.min_intensity = float(self.get_parameter("min_intensity").value)
-        self.exclude_sectors_raw = str(self.get_parameter("exclude_sectors").value or "")
-        self.exclude_sectors = parse_exclude_sectors(self.exclude_sectors_raw)
-        # Keep RELIABLE depth=10 publisher so both slam_toolbox and Nav2 costmaps receive /scan_fixed.
-        self.pub = self.create_publisher(LaserScan, "/scan_fixed", 10)
-        self.sub = self.create_subscription(
-            LaserScan, "/scan", self.cb, qos_profile_sensor_data
-        )
-        self.get_logger().info(
-            f"scan_fix active: /scan -> /scan_fixed (360 beams, "
-            f"min_range_m={self.min_range_m:.2f}, speckle_diff={self.speckle_max_diff_m:.2f}, "
-            f"min_intensity={self.min_intensity:.0f}, "
-            f"exclude_sectors={self.exclude_sectors_raw or 'none'})"
-        )
+def compute_corrected_stamp_ns(
+    stamp_ns: int,
+    scan_time: float,
+    *,
+    midpoint_fraction: float = 0.5,
+    stamp_offset_sec: float = 0.0,
+    max_scan_time_sec: float = 0.5,
+    min_stamp_ns: int | None = None,
+) -> int:
+    """Shift an end-of-sweep LaserScan timestamp back to its sweep midpoint.
 
-    def cb(self, msg: LaserScan):
-        n = 360
-        eff_range_min, angle_inc_out, filtered, intens = normalize_scan_arrays(
-            msg.ranges,
-            msg.intensities,
-            msg.angle_min,
-            msg.angle_increment,
-            msg.range_min,
-            msg.range_max,
-            min_range_m=self.min_range_m,
-            speckle_max_diff_m=self.speckle_max_diff_m,
-            min_intensity=self.min_intensity,
-            n=n,
-            exclude_sectors=self.exclude_sectors,
-        )
-        out = LaserScan()
-        out.header = msg.header
-        out.angle_min = 0.0
-        out.angle_increment = angle_inc_out
-        out.angle_max = angle_inc_out * (n - 1)
-        out.time_increment = msg.scan_time / n if msg.scan_time > 0 else 0.0
-        out.scan_time = msg.scan_time
-        out.range_min = eff_range_min
-        out.range_max = msg.range_max
-        out.ranges = filtered
-        out.intensities = intens
-        self.pub.publish(out)
+    ldlidar_ros2/src/demo.cpp stamps output.header.stamp with node->now() AFTER the full
+    360-degree sweep completes (and after WallRate(10) sleep), placing the stamp ~0.09-0.10 s
+    ahead of the true mean beam measurement time. During spins (1.0-1.5 rad/s), slam_toolbox
+    and Nav2 costmaps look up odom->base_link at that late stamp, introducing 6-15 deg of
+    yaw error opposite to omega.
+    """
+    st = float(scan_time) if scan_time is not None else 0.0
+    if not math.isfinite(st) or st <= 0.0:
+        st = 0.0
+    else:
+        st = min(st, max(0.0, float(max_scan_time_sec)))
+
+    frac = float(midpoint_fraction) if math.isfinite(float(midpoint_fraction)) else 0.0
+    frac = min(max(frac, 0.0), 1.0)
+    extra = float(stamp_offset_sec) if math.isfinite(float(stamp_offset_sec)) else 0.0
+    shift_ns = int(round((frac * st + extra) * 1e9))
+    corrected = max(0, int(stamp_ns) - shift_ns)
+    if min_stamp_ns is not None and corrected <= int(min_stamp_ns):
+        corrected = int(min_stamp_ns) + 1
+    return corrected
 
 
 def main():
+    import rclpy
+    from rclpy.executors import ExternalShutdownException
+    from rclpy.node import Node
+    from rclpy.qos import qos_profile_sensor_data
+    from sensor_msgs.msg import LaserScan
+
+    class ScanFix(Node):
+        def __init__(self):
+            super().__init__("scan_fix")
+            # Ignore self-reflections / chassis standoffs within 0.16 m and 1-2 beam phantom clusters.
+            self.declare_parameter("min_range_m", 0.16)
+            self.declare_parameter("speckle_max_diff_m", 0.12)
+            self.declare_parameter("min_intensity", 15.0)
+            self.declare_parameter("exclude_sectors", "")
+            # Compensate ldlidar_ros2 end-of-sweep stamping by shifting back to sweep midpoint.
+            self.declare_parameter("stamp_midpoint_fraction", 0.5)
+            self.declare_parameter("stamp_offset_sec", 0.0)
+            # Measured LiDAR mounting error (tools/calibrate_lidar_mount.py); 0 = off.
+            self.declare_parameter("mount_yaw_deg", 0.0)
+            self.declare_parameter("mount_x_m", 0.0)
+            self.declare_parameter("mount_y_m", 0.0)
+            self.mount_yaw_deg = float(self.get_parameter("mount_yaw_deg").value)
+            self.mount_x_m = float(self.get_parameter("mount_x_m").value)
+            self.mount_y_m = float(self.get_parameter("mount_y_m").value)
+            self.min_range_m = float(self.get_parameter("min_range_m").value)
+            self.speckle_max_diff_m = float(self.get_parameter("speckle_max_diff_m").value)
+            self.min_intensity = float(self.get_parameter("min_intensity").value)
+            self.exclude_sectors_raw = str(self.get_parameter("exclude_sectors").value or "")
+            self.exclude_sectors = parse_exclude_sectors(self.exclude_sectors_raw)
+            self.stamp_midpoint_fraction = float(self.get_parameter("stamp_midpoint_fraction").value)
+            self.stamp_offset_sec = float(self.get_parameter("stamp_offset_sec").value)
+            self._last_stamp_ns = None
+            # Keep RELIABLE depth=10 publisher so both slam_toolbox and Nav2 costmaps receive /scan_fixed.
+            self.pub = self.create_publisher(LaserScan, "/scan_fixed", 10)
+            self.sub = self.create_subscription(
+                LaserScan, "/scan", self.cb, qos_profile_sensor_data
+            )
+            self.get_logger().info(
+                f"scan_fix active: /scan -> /scan_fixed (360 beams, "
+                f"min_range_m={self.min_range_m:.2f}, speckle_diff={self.speckle_max_diff_m:.2f}, "
+                f"min_intensity={self.min_intensity:.0f}, "
+                f"stamp_midpoint_fraction={self.stamp_midpoint_fraction:.2f}, "
+                f"stamp_offset_sec={self.stamp_offset_sec:.3f}, "
+                f"mount_fix=({self.mount_yaw_deg:+.1f} deg, {self.mount_x_m:+.3f}, {self.mount_y_m:+.3f} m), "
+                f"exclude_sectors={self.exclude_sectors_raw or 'none'})"
+            )
+
+        def cb(self, msg: LaserScan):
+            n = 360
+            eff_range_min, angle_inc_out, filtered, intens = normalize_scan_arrays(
+                msg.ranges,
+                msg.intensities,
+                msg.angle_min,
+                msg.angle_increment,
+                msg.range_min,
+                msg.range_max,
+                min_range_m=self.min_range_m,
+                speckle_max_diff_m=self.speckle_max_diff_m,
+                min_intensity=self.min_intensity,
+                n=n,
+                exclude_sectors=self.exclude_sectors,
+                mount_yaw_rad=math.radians(self.mount_yaw_deg),
+                mount_x_m=self.mount_x_m,
+                mount_y_m=self.mount_y_m,
+            )
+            out = LaserScan()
+            out.header.frame_id = msg.header.frame_id
+            raw_stamp_ns = int(msg.header.stamp.sec) * 1_000_000_000 + int(msg.header.stamp.nanosec)
+            corr_ns = compute_corrected_stamp_ns(
+                raw_stamp_ns,
+                msg.scan_time,
+                midpoint_fraction=self.stamp_midpoint_fraction,
+                stamp_offset_sec=self.stamp_offset_sec,
+                min_stamp_ns=self._last_stamp_ns,
+            )
+            self._last_stamp_ns = corr_ns
+            out.header.stamp.sec = corr_ns // 1_000_000_000
+            out.header.stamp.nanosec = corr_ns % 1_000_000_000
+            out.angle_min = 0.0
+            out.angle_increment = angle_inc_out
+            out.angle_max = angle_inc_out * (n - 1)
+            out.time_increment = msg.scan_time / n if msg.scan_time > 0 else 0.0
+            out.scan_time = msg.scan_time
+            out.range_min = eff_range_min
+            out.range_max = msg.range_max
+            out.ranges = filtered
+            out.intensities = intens
+            self.pub.publish(out)
+
     rclpy.init()
     node = ScanFix()
     try:

@@ -10,6 +10,12 @@ Records synchronized JSONL frames to inspect WHY the robot slowed, rotated, back
 - Localization A/B metrics: slip residual e_w (/localization/slip_status) & scan-to-map match ratio
   (/localization/health), both null when those optional nodes are not running
 - /rosout events from controller_server, planner_server, bt_navigator, behavior_server, slam_toolbox
+- amr_hardware /hardware/status (firmware wheel-ramp CFG handshake, spin-sync counters, ESP32
+  reboots) as "hw_status" records whenever one of those values changes. The recorder starts
+  15-30 s after amr_hardware, so the connect-time /rosout lines are gone by then.
+- amr_hardware /hardware/motor_telemetry (firmware TEL, 5 Hz) as "mot" records: per-wheel firmware
+  target, measured and raw speed, PWM and battery Vin. PWM 0 with a non-zero target = the wheel is
+  coasting (firmware overspeed coast or host guard), which the cmd/odom ticks cannot show.
 """
 from __future__ import annotations
 
@@ -29,6 +35,10 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 
+try:
+    from diagnostic_msgs.msg import DiagnosticArray
+except ImportError:  # optional: without it only the hw_status records are missing
+    DiagnosticArray = None
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as NavPath
 from rcl_interfaces.msg import Log
@@ -37,7 +47,32 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 WHEEL_SEPARATION = 0.250
+HW_STATUS_KEYS = (
+    "firmware_ramp_mps2", "firmware_ramp_proportional", "firmware_ramp_cfg",
+    "firmware_breakaway_assist", "firmware_breakaway_hold_pwm", "firmware_breakaway_cfg",
+    "spin_sync_max_hold_sec", "spin_sync_holds_total", "spin_sync_timeouts_total",
+    "boot_change_total", "coast_guard_lifts_total", "imu_online", "imu_recalibrations_total",
+)
 NOSE_OFFSET_X = 0.17
+MOT_KEYS = (
+    "left_target_mps", "right_target_mps", "left_measured_mps", "right_measured_mps",
+    "left_raw_mps", "right_raw_mps", "left_pwm", "right_pwm", "vin", "firmware_fault",
+)
+
+
+def motor_record(payload: str, t: float):
+    """Compact "mot" record from one /hardware/motor_telemetry JSON message (None if unusable)."""
+    try:
+        data = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    record = {"type": "mot", "t": t}
+    for key in MOT_KEYS:
+        value = data.get(key)
+        record[key] = round(value, 4) if isinstance(value, float) else value
+    return record
 
 
 def quat_to_yaw(q) -> float:
@@ -81,6 +116,13 @@ class FlightRecorder(Node):
         self.cm_state = ""
         self.slip_e_w = None
         self.match_ratio = None
+        self.hw_status = None
+        # Counted in the callbacks at the smoother's own 20 Hz: a false spin lasts 50-150 ms,
+        # far below the 5 Hz tick. Drive = Nav2 commands v >= 0.1; false spin = the smoothed
+        # command is (|v| < 0.02, |w| >= 0.15), which amr_hardware shapes as a pure spin.
+        self.smooth_drive_n = 0
+        self.smooth_false_spin_n = 0
+        self._cmd_nav_t = None
 
         self.create_subscription(Twist, "/cmd_vel_nav", self._on_cmd_nav, 10)
         self.create_subscription(Twist, "/cmd_vel_smoothed", self._on_cmd_smooth, 10)
@@ -92,6 +134,11 @@ class FlightRecorder(Node):
         self.create_subscription(Log, "/rosout", self._on_rosout, 50)
         self.create_subscription(String, "/localization/slip_status", self._on_slip, 10)
         self.create_subscription(String, "/localization/health", self._on_health, 10)
+        self.create_subscription(String, "/hardware/motor_telemetry", self._on_motor_telemetry, 20)
+        if DiagnosticArray is not None:
+            self.create_subscription(DiagnosticArray, "/hardware/status", self._on_hw_status, 10)
+        else:
+            self.get_logger().warning("diagnostic_msgs missing: hw_status records disabled")
 
         wall_clock = Clock(clock_type=ClockType.STEADY_TIME)
         self.create_timer(0.2, self._tick, clock=wall_clock)
@@ -99,9 +146,18 @@ class FlightRecorder(Node):
 
     def _on_cmd_nav(self, msg: Twist):
         self.cmd_nav = (round(float(msg.linear.x), 3), round(float(msg.angular.z), 3))
+        self._cmd_nav_t = time.monotonic()
 
     def _on_cmd_smooth(self, msg: Twist):
         self.cmd_smooth = (round(float(msg.linear.x), 3), round(float(msg.angular.z), 3))
+        # Count only against a fresh Nav2 command: < 20 ms old may still be racing the smoother
+        # (10 Hz vs 20 Hz DDS delivery); > 0.30 s means the controller stopped / aborted or a
+        # behavior_server action owns the base, so cmd_nav no longer says "drive".
+        age = None if self._cmd_nav_t is None else time.monotonic() - self._cmd_nav_t
+        if age is not None and 0.02 <= age <= 0.30 and self.cmd_nav[0] >= 0.1:
+            self.smooth_drive_n += 1
+            if abs(msg.linear.x) < 0.02 and abs(msg.angular.z) >= 0.15:
+                self.smooth_false_spin_n += 1
 
     def _on_cmd_out(self, msg: Twist):
         self.cmd_out = (round(float(msg.linear.x), 3), round(float(msg.angular.z), 3))
@@ -114,6 +170,21 @@ class FlightRecorder(Node):
             round(float(msg.twist.twist.linear.x), 3),
             round(float(msg.twist.twist.angular.z), 3),
         )
+
+    def _on_hw_status(self, msg: DiagnosticArray):
+        for status in msg.status:
+            if status.name != "amr_hardware/base":
+                continue
+            values = {kv.key: kv.value for kv in status.values if kv.key in HW_STATUS_KEYS}
+            if values and values != self.hw_status:
+                self.hw_status = values
+                self._write_record({"type": "hw_status", "t": round(time.monotonic() - self._t0, 2),
+                                    **values})
+
+    def _on_motor_telemetry(self, msg: String):
+        record = motor_record(msg.data, round(time.monotonic() - self._t0, 2))
+        if record is not None:
+            self._write_record(record)
 
     def _on_slip(self, msg: String):
         try:
@@ -200,6 +271,7 @@ class FlightRecorder(Node):
         keywords = (
             "NavigateToPose", "Spin", "BackUp", "Collision", "progress",
             "Failed", "Goal", "abort", "cancel", "timeout", "ESTOP", "fault",
+            "RAMP", "CFG", "ESP32 reset",
         )
         if is_warn_or_err or any(k.lower() in msg.msg.lower() for k in keywords):
             self._write_record({
@@ -244,10 +316,12 @@ class FlightRecorder(Node):
             "t": round(time.monotonic() - self._t0, 2),
             "map_pose": map_pose,
             "map_odom": self._lookup_map_pose("odom"),
+            "odom_pose": list(self.odom_xy),
             "odom_vel": list(self.odom_vel),
             "cmd_nav": list(self.cmd_nav),
             "cmd_smooth": list(self.cmd_smooth),
             "cmd_out": list(self.cmd_out),
+            "smooth_counts": [self.smooth_drive_n, self.smooth_false_spin_n],
             "wheels": [wl, wr],
             "heading_err_deg": heading_err_deg,
             "cost_base_nose": [base_cost, nose_cost],

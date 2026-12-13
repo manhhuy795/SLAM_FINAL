@@ -1,7 +1,7 @@
 import math
 import pytest
 
-from amr_hardware.imu_calibration import GyroBiasTracker
+from amr_hardware.imu_calibration import GyroBiasTracker, imu_stream_state
 
 
 def test_startup_stationary_bias_prevents_ekf_yaw_drift():
@@ -102,3 +102,19 @@ def test_disabled_nonfinite_and_reset():
     tracker.reset()
     assert tracker.sample_count == 0
     assert tracker.bias == 0.0
+
+
+def test_imu_stream_state_flags_silent_stream_after_grace():
+    # not expected: IMU disabled or serial down
+    assert imu_stream_state(False, True, 0.0, None, 10.0) == (None, None)
+    assert imu_stream_state(True, False, 0.0, None, 10.0) == (None, None)
+    # just connected, nothing yet: still inside the grace period
+    online, age = imu_stream_state(True, True, 100.0, None, 101.0)
+    assert online is None and age == pytest.approx(1.0)
+    # firmware never streamed (MPU6050 calibration failed at ESP32 boot)
+    online, age = imu_stream_state(True, True, 100.0, None, 110.0)
+    assert online is False and age == pytest.approx(10.0)
+    # healthy 50 Hz stream, then the stream stops
+    assert imu_stream_state(True, True, 100.0, 109.98, 110.0)[0] is True
+    online, age = imu_stream_state(True, True, 100.0, 108.5, 110.0)
+    assert online is False and age == pytest.approx(1.5)

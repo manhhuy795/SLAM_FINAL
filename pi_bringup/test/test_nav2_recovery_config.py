@@ -59,3 +59,49 @@ def test_behavior_server_rotation_floor_meets_wheel_deadband():
 def test_recovery_budget_survives_a_nose_to_wall_departure():
     root = _bt().find(".//RecoveryNode[@name='NavigateRecovery']")
     assert int(root.get("number_of_retries")) >= 10
+
+
+def _smooth(params, start, target, ticks=6):
+    """Port of Nav2 Jazzy VelocitySmoother::smootherTimer (OPEN_LOOP, x and angular z)."""
+    f = float(params["smoothing_frequency"])
+    acc = (params["max_accel"][0], params["max_accel"][2])
+    dec = (params["max_decel"][0], params["max_decel"][2])
+    db = (params["deadband_velocity"][0], params["deadband_velocity"][2])
+
+    def limits(c, cmd, i):
+        if abs(cmd) >= abs(c) and c * cmd >= 0.0:
+            return -acc[i] / f, acc[i] / f
+        return dec[i] / f, -dec[i] / f
+
+    last, out = list(start), []
+    for _ in range(ticks):
+        eta = 1.0
+        if params["scale_velocities"]:
+            for i in range(2):
+                lo, hi = limits(last[i], target[i], i)
+                dv = target[i] - last[i]
+                e = hi / dv if dv > hi else lo / dv if dv < lo else -1.0
+                if e > 0.0 and abs(1.0 - e) > abs(1.0 - eta):
+                    eta = e
+        nxt = []
+        for i in range(2):
+            lo, hi = limits(last[i], target[i], i)
+            nxt.append(last[i] + min(max(eta * (target[i] - last[i]), lo), hi))
+        last = nxt
+        out.append(tuple(0.0 if abs(x) < db[i] else x for i, x in enumerate(nxt)))
+    return out
+
+
+def test_smoother_never_turns_a_drive_or_a_stop_into_a_pure_spin():
+    # amr_hardware shapes |v| < 0.02 with |w| >= 0.15 as an in-place spin (inner wheel backward).
+    # Field 2026-12-11: the linear deadband zeroed v while w passed -> 987 / 109 such ticks.
+    p = _nav2()["velocity_smoother"]["ros__parameters"]
+    cases = {
+        "curve start": ((0.0, 0.0), (0.16, 1.0)),
+        "spin -> drive": ((0.0, 1.35), (0.16, 0.5)),
+        "stop from a curve": ((0.16, 1.0), (0.0, 0.0)),
+        "stop from a tight curve": ((0.20, 1.4), (0.0, 0.0)),
+    }
+    for name, (start, target) in cases.items():
+        for v, w in _smooth(p, start, target):
+            assert not (abs(v) < 0.02 and abs(w) >= 0.15), (name, v, w)

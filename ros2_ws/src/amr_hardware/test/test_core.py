@@ -713,6 +713,474 @@ class NodeShutdownSafetyTest(unittest.TestCase):
                 for x in wheels(v, w):
                     self.assertTrue(x == 0.0 or 0.125 - 1e-9 <= abs(x) <= 0.24 + 1e-9, (v, w, x))
 
+    def test_overspeed_guard_coasts_runaway_wheel_and_never_raises_its_target(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node(min_wheel_velocity=0.125, max_wheel_velocity=0.24,
+                                     max_linear_velocity=0.22, max_angular_velocity=1.45)
+        self._sync_stationary_encoders(node)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        node.reader._accept_line(
+            f"DIAG,{node._diag_query},0,NONE,0,0,0,NONE,1,0,0,0".encode("ascii"), time.monotonic_ns())
+        node._read_serial()
+        self.assertFalse(node.safety.emergency_stop)
+
+        def wheels(v, w, measured):
+            node._raw_wheel_mps = node._est_wheel_mps = measured
+            node.last_encoder_time = time.monotonic()
+            conn.writes.clear()
+            node._on_cmd_vel(SimpleNamespace(linear=SimpleNamespace(x=v), angular=SimpleNamespace(z=w)))
+            vel = [x for x in conn.writes if x.startswith("VEL,")]
+            self.assertEqual(len(vel), 1)
+            return tuple(round(float(f), 5) for f in vel[0].strip().split(",")[2:4])
+
+        # Flight 2026-12-12 14:06: raising the target to measured/1.45 let the left wheel run away
+        # to 0.33 m/s on a 0.20 command (base 0.29, 7 cm past goals). It must coast instead.
+        self.assertEqual(wheels(0.20, 0.0, (0.33, 0.20)), (0.0, 0.20))
+        self.assertEqual(wheels(0.13, 0.0, (0.20, 0.13)), (0.0, 0.13))
+        self.assertEqual(wheels(-0.13, 0.0, (-0.20, -0.13)), (0.0, -0.13))
+        # Within 1.45x: untouched, never raised.
+        self.assertEqual(wheels(0.16, 0.0, (0.20, 0.20)), (0.16, 0.16))
+        self.assertEqual(wheels(0.20, 0.0, (0.28, 0.28)), (0.20, 0.20))
+        # Rolling against the target still coasts (ENCODER_SIGN / REVERSAL protection).
+        self.assertEqual(wheels(0.16, 0.0, (-0.03, 0.16)), (0.0, 0.16))
+        # Spins coast too.
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (-0.30, 0.30)), (0.0, 0.0))
+        # Envelope: every active command stays within [0.125, 0.24].
+        for meas in (0.0, 0.15, 0.2, 0.25, 0.3, 0.34):
+            for v, w in ((0.13, 0.0), (0.16, 0.9), (0.2, -0.5), (0.2, 0.3)):
+                for x in wheels(v, w, (meas, meas)):
+                    self.assertTrue(x == 0.0 or 0.125 - 1e-9 <= abs(x) <= 0.24 + 1e-9, (meas, v, w, x))
+
+    def test_spin_holds_leading_wheel_until_reversing_wheel_turns(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node(min_wheel_velocity=0.125, max_wheel_velocity=0.24,
+                                     max_linear_velocity=0.22, max_angular_velocity=1.45)
+        self._sync_stationary_encoders(node)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        node.reader._accept_line(
+            f"DIAG,{node._diag_query},0,NONE,0,0,0,NONE,1,0,0,0".encode("ascii"), time.monotonic_ns())
+        node._read_serial()
+        self.assertFalse(node.safety.emergency_stop)
+
+        def wheels(v, w, measured):
+            node._raw_wheel_mps = node._est_wheel_mps = measured
+            node.last_encoder_time = time.monotonic()
+            conn.writes.clear()
+            node._on_cmd_vel(SimpleNamespace(linear=SimpleNamespace(x=v), angular=SimpleNamespace(z=w)))
+            vel = [x for x in conn.writes if x.startswith("VEL,")]
+            self.assertEqual(len(vel), 1)
+            return tuple(round(float(f), 5) for f in vel[0].strip().split(",")[2:4])
+
+        spin = (-0.16875, 0.16875)
+        # From standstill both wheels are commanded.
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.0)), spin)
+        # Right (forward) wheel turns, left still in firmware REVERSAL: hold right at 0,
+        # otherwise the base pivots about the left wheel (field 2026-12-11 t=1366: 13 cm).
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), (-0.16875, 0.0))
+        self.assertEqual(wheels(0.0, 1.35, (-0.01, 0.02)), (-0.16875, 0.0))
+        # Left really turns backward: both released, and stay released for this spin.
+        self.assertEqual(wheels(0.0, 1.35, (-0.04, 0.0)), spin)
+        self.assertEqual(wheels(0.0, 1.35, (-0.01, 0.05)), spin)
+        self.assertEqual(node.spin_sync_holds_total, 1)
+
+        # Spin entered while driving forward: right held, left coasts (zero-crossing guard).
+        self.assertEqual(wheels(0.16, 0.0, (0.16, 0.16)), (0.16, 0.16))
+        self.assertEqual(wheels(0.0, 1.35, (0.16, 0.16)), (0.0, 0.0))
+        self.assertEqual(wheels(0.0, 1.35, (-0.035, 0.05)), spin)
+        # Mirror direction (right wheel must reverse): left held.
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, -1.35, (0.05, 0.0)), (0.0, -0.16875))
+        self.assertEqual(wheels(0.0, -1.35, (0.0, -0.03)), (0.16875, -0.16875))
+
+        # Lagging wheel never turns alone: release after the cap (0.8 s) instead of stalling
+        # the spin into Nav2 "Failed to make progress" (2.0 s cap, field 2026-12-11 21:27).
+        self.assertEqual(node.spin_sync_max_hold, 0.8)
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), (-0.16875, 0.0))
+        node._spin_sync["start"] -= 0.7
+        node._spin_sync["clock"] -= 0.7
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), (-0.16875, 0.0))
+        node._spin_sync["start"] -= 0.2
+        node._spin_sync["clock"] -= 0.2
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), spin)
+        self.assertEqual(node.spin_sync_timeouts_total, 1)
+
+        # Out of a forward drive the lagging (left) wheel still rolls forward, so the
+        # zero-crossing guard zeroes it: the cap must not run yet (0/194 spins from driving
+        # engaged within 0.8 s when it did). Both wheels 0 -> the base brakes straight.
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (0.12, 0.12)), (0.0, 0.0))
+        node._spin_sync["start"] -= 0.85
+        self.assertEqual(wheels(0.0, 1.35, (0.05, 0.10)), (0.0, 0.0))
+        self.assertIsNone(node._spin_sync["clock"])
+        # Left wheel stopped: its reverse command now reaches the firmware, the cap starts.
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), (-0.16875, 0.0))
+        self.assertIsNotNone(node._spin_sync["clock"])
+        node._spin_sync["clock"] -= 0.81
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), spin)
+        self.assertEqual(node.spin_sync_timeouts_total, 2)
+        # The blocked phase alone is bounded at SPIN_SYNC_BLOCKED_MAX_SEC (1.0 s), not cap + 1.0:
+        # a still-blocked lagging wheel is released after 1.0 s.
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (0.12, 0.12)), (0.0, 0.0))
+        node._spin_sync["start"] -= 0.95
+        self.assertEqual(wheels(0.0, 1.35, (0.10, 0.12)), (0.0, 0.0))
+        node._spin_sync["start"] -= 0.10
+        # Sync releases the held right wheel; the left one still rolls forward, so the
+        # zero-crossing guard (not the sync) keeps it at 0 until it stops.
+        self.assertEqual(wheels(0.0, 1.35, (0.08, 0.12)), (0.0, 0.16875))
+        self.assertTrue(node._spin_sync["released"])
+        self.assertEqual(node.spin_sync_timeouts_total, 3)
+        # Unblocked late (0.9 s): the 0.8 s cap runs, but the total stays <= cap + 1.0 s.
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (0.12, 0.12)), (0.0, 0.0))
+        node._spin_sync["start"] -= 0.9
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), (-0.16875, 0.0))
+        node._spin_sync["start"] -= 0.91
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), spin)
+        self.assertEqual(node.spin_sync_timeouts_total, 4)
+        # 0 disables the sync: plain spin.
+        node.spin_sync_max_hold = 0.0
+        node._spin_sync = None
+        self.assertEqual(wheels(0.0, 1.35, (0.0, 0.06)), spin)
+        node.spin_sync_max_hold = 0.8
+
+        # Stale encoder feedback: plain spin, no hold.
+        node._spin_sync = None
+        node._raw_wheel_mps = node._est_wheel_mps = (0.0, 0.06)
+        node.last_encoder_time = time.monotonic() - 0.3
+        node._encoder_online = lambda now: True
+        conn.writes.clear()
+        node._on_cmd_vel(SimpleNamespace(linear=SimpleNamespace(x=0.0), angular=SimpleNamespace(z=1.35)))
+        vel = [x for x in conn.writes if x.startswith("VEL,")]
+        self.assertEqual(tuple(round(float(f), 5) for f in vel[0].strip().split(",")[2:4]), spin)
+
+    def test_firmware_ramp_cfg_sent_at_connect_only_when_configured(self):
+        node, conn = self._make_node()
+        self.assertFalse(any(",RAMP" in w for w in conn.writes))  # default 0: old firmware safe
+
+        node, conn = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        cfg = [w for w in conn.writes if w.startswith("CFG,")]
+        self.assertTrue(any(w.endswith(",RAMP,0.40\n") for w in cfg), cfg)
+        self.assertTrue(any(w.endswith(",RAMP_PROP,1\n") for w in cfg), cfg)
+        estop = max(i for i, w in enumerate(conn.writes) if w.startswith("ESTOP,"))
+        ramp = min(i for i, w in enumerate(conn.writes) if ",RAMP," in w)
+        self.assertLess(estop, ramp)  # firmware accepts CFG only while ESTOP is latched
+
+        # Rollback without reflash: legacy ramp, proportional off -> explicit 0.20 / 0.
+        node, conn = self._make_node(firmware_ramp_mps2=0.20, firmware_ramp_proportional=False)
+        cfg = [w for w in conn.writes if w.startswith("CFG,")]
+        self.assertTrue(any(w.endswith(",RAMP,0.20\n") for w in cfg), cfg)
+        self.assertTrue(any(w.endswith(",RAMP_PROP,0\n") for w in cfg), cfg)
+
+        for bad in (0.05, 0.41, 0.9, float("nan")):
+            with self.assertRaises(ValueError):
+                self._make_node(firmware_ramp_mps2=bad)
+
+    def test_breakaway_cfg_is_explicit_and_its_rejection_never_blocks(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node()  # off: sent as 0, a service restart does not reset the ESP32
+        self.assertTrue(any(w.endswith(",BREAKAWAY,0\n") for w in conn.writes), conn.writes)
+        node, conn = self._make_node(firmware_breakaway_assist=True)
+        self.assertTrue(any(w.endswith(",BREAKAWAY,1\n") for w in conn.writes), conn.writes)
+        seq = node._cfg_seq["BREAKAWAY"]
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq, "key": "BREAKAWAY", "ok": True})
+        self.assertEqual(node._cfg_state["BREAKAWAY"], "accepted")
+        _, conn = self._make_node(firmware_breakaway_assist=True, firmware_breakaway_hold_pwm=110)
+        self.assertTrue(any(w.endswith(",BREAKAWAY,110\n") for w in conn.writes), conn.writes)
+        _, conn = self._make_node(firmware_breakaway_hold_pwm=110)  # off wins
+        self.assertTrue(any(w.endswith(",BREAKAWAY,0\n") for w in conn.writes), conn.writes)
+        with self.assertRaises(ValueError):
+            self._make_node(firmware_breakaway_hold_pwm=200)
+        # Old firmware (or smooth_pi off) answers REJECTED + NACK: no fault, ESTOP release still works.
+        node, conn = self._make_node(firmware_breakaway_assist=True)
+        self._sync_stationary_encoders(node)
+        seq = node._cfg_seq["BREAKAWAY"]
+        for line in (f"ACK,{seq},BREAKAWAY,REJECTED", f"NACK,{seq},CFG_REJECTED"):
+            node.reader._accept_line(line.encode("ascii"), time.monotonic_ns())
+        node._read_serial()
+        self.assertEqual(node._cfg_state["BREAKAWAY"], "rejected")
+        self.assertEqual(node.nack_total, 0)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node._estop_release_pending)
+        self.assertEqual(sum(",BREAKAWAY," in w for w in conn.writes), 1)  # answered: not repeated
+        # No answer (lost frame): OFF is repeated before the release, or the old assist stays on.
+        node, conn = self._make_node()
+        self._sync_stationary_encoders(node)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        cfg = [i for i, w in enumerate(conn.writes) if w.endswith(",BREAKAWAY,0\n")]
+        release = next(i for i, w in enumerate(conn.writes) if w.startswith("ESTOP,") and w.endswith(",0\n"))
+        self.assertEqual(len(cfg), 2)
+        self.assertLess(cfg[1], release)
+        self.assertTrue(node._estop_release_pending)
+
+    def test_ramp_cfg_ack_is_logged_and_tracked(self):
+        from unittest.mock import MagicMock
+
+        node, _ = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        logger = MagicMock()
+        node.get_logger = lambda: logger
+        seq = dict(node._cfg_seq)
+        self.assertEqual(node._ramp_cfg_status(), "pending")
+        # A reply carrying another sequence (earlier connect / boot) is ignored.
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq["RAMP"] + 100, "key": "RAMP", "ok": True})
+        self.assertEqual(node._ramp_cfg_status(), "pending")
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq["RAMP"], "key": "RAMP", "ok": True})
+        logger.info.assert_any_call("firmware RAMP accepted: 0.40 m/s^2")
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq["RAMP_PROP"], "key": "RAMP_PROP", "ok": True})
+        logger.info.assert_any_call("firmware RAMP_PROP accepted: true")
+        self.assertEqual(node._ramp_cfg_status(), "accepted")
+        if "IMU" in seq:  # IMU ACK handled too, no "Ignoring stale or unmatched" warning
+            node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq["IMU"], "key": "IMU", "ok": True})
+        self.assertFalse(any("Ignoring stale" in str(c) for c in logger.warning.call_args_list))
+
+    def _silent_imu_node(self):
+        """Connected, ESTOP confirmed, robot still, but the firmware never streamed IMU."""
+        import time
+
+        node, conn = self._make_node()
+        self._sync_stationary_encoders(node)
+        node._diag_query = node._tel_query = None
+        node.firmware_estop = node.firmware_estop_confirmed = True
+        node.firmware_fault = "STARTUP_ESTOP"
+        node._encoder_online = lambda now: True
+        now = time.monotonic()
+        node._tel_query_time = now
+        node._imu_connect_time = now - 10.0
+        node._last_imu_time = None
+        node._last_wheel_motion_time = now - 5.0
+        conn.writes.clear()
+        return node, conn
+
+    @staticmethod
+    def _calimu_writes(conn):
+        return [w for w in conn.writes if w.endswith(",CALIMU,1\n")]
+
+    def test_silent_imu_is_recalibrated_while_estop_is_latched(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._silent_imu_node()
+        node._watchdog()
+        self.assertEqual(len(self._calimu_writes(conn)), 1)
+        self.assertTrue(conn.writes[-1].endswith(",IMU,1\n"))  # stream re-enabled afterwards
+        self.assertGreater(node.reader.quiet_until, time.monotonic() + 2.0)
+
+        # The ESP32 loop blocks ~1.5 s: no encoder timeout, no disconnect, no ESTOP release.
+        node._encoder_online = lambda now: False
+        node._watchdog()
+        self.assertIsNotNone(node.connection)
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node.safety.emergency_stop)
+        self.assertIn("calibration running", node.fault_reason)
+
+        # Success: release works again and the next IMU frame ends the recovery.
+        node._encoder_online = lambda now: True
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["CALIMU"],
+                                  "key": "CALIMU", "ok": True})
+        self.assertFalse(node._imu_calibrating(time.monotonic()))
+        node._publish_imu(SimpleNamespace(ax=0.1, ay=0.0, az=9.8, gx=0.0, gy=0.0, gz=0.0))
+        self.assertEqual(node._imu_cal_attempts, 0)
+        conn.writes.clear()
+        node._watchdog()
+        self.assertEqual(self._calimu_writes(conn), [])
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node._estop_release_pending)
+
+    def test_imu_recalibration_never_runs_when_armed_moving_or_healthy(self):
+        import time
+
+        for change in (
+            lambda n: n.safety.set_emergency_stop(False),
+            lambda n: setattr(n, "firmware_estop", False),
+            lambda n: setattr(n, "_estop_release_pending", True),
+            lambda n: setattr(n, "_last_wheel_deltas", (1, 0)),
+            lambda n: setattr(n, "_last_wheel_motion_time", time.monotonic() - 0.5),
+            lambda n: setattr(n, "_last_imu_time", time.monotonic()),
+            lambda n: setattr(n, "enable_imu", False),
+        ):
+            node, conn = self._silent_imu_node()
+            change(node)
+            self.assertFalse(node._maybe_recalibrate_imu(time.monotonic()))
+            self.assertEqual(self._calimu_writes(conn), [])
+
+    def test_failed_imu_recalibration_is_not_a_firmware_fault_and_backs_off(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._silent_imu_node()
+        t0 = time.monotonic()
+        self.assertTrue(node._maybe_recalibrate_imu(t0))
+        seq = node._cfg_seq["CALIMU"]
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": seq, "key": "CALIMU", "ok": False})
+        node._on_nack(SimpleNamespace(sequence=seq, reject_code="CFG_REJECTED"))
+        self.assertEqual(node.firmware_fault, "STARTUP_ESTOP")
+        self.assertEqual(node.nack_total, 0)
+        self.assertFalse(node._maybe_recalibrate_imu(t0 + 7.9))
+        self.assertTrue(node._maybe_recalibrate_imu(t0 + 8.1))
+        self.assertFalse(node._maybe_recalibrate_imu(t0 + 8.1 + 12.9))
+        self.assertTrue(node._maybe_recalibrate_imu(t0 + 8.1 + 13.1))
+        self.assertEqual(node.imu_recalibrations_total, 3)
+
+    def test_sleeping_mpu_zero_frames_are_not_published(self):
+        from types import SimpleNamespace
+
+        node, _ = self._silent_imu_node()
+        node.imu_publisher.publish.reset_mock()
+        node._publish_imu(SimpleNamespace(ax=0.0, ay=0.0, az=0.0, gx=0.0, gy=0.0, gz=-0.02))
+        node.imu_publisher.publish.assert_not_called()
+        self.assertIsNone(node._last_imu_time)
+
+    def test_reader_tolerates_encoder_gap_only_inside_quiet_window(self):
+        from amr_hardware.serial_reader import SerialReader
+
+        reader = SerialReader(None, 32, 5, 0.5, lambda reason: None)
+        self.assertFalse(reader._encoder_timed_out(100.0))  # nothing received yet
+        reader.last_valid_time = 100.0
+        self.assertTrue(reader._encoder_timed_out(101.0))
+        reader.quiet_until = 103.0
+        self.assertFalse(reader._encoder_timed_out(102.0))
+        self.assertTrue(reader._encoder_timed_out(103.0))
+
+    def test_rejected_ramp_cfg_blocks_estop_release(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        self._sync_stationary_encoders(node)
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP"],
+                                  "key": "RAMP", "ok": False})
+        self.assertEqual(node._ramp_cfg_status(), "rejected")
+        conn.writes.clear()
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node.safety.emergency_stop)
+        self.assertFalse(node._estop_release_pending)
+        self.assertFalse(any(w.startswith("ESTOP,") and w.strip().endswith(",0") for w in conn.writes))
+        self.assertIn("wheel ramp", node.fault_reason)
+        # A DIAG that reports only STARTUP_ESTOP does not unlock it either.
+        node.reader._accept_line(
+            f"DIAG,{node._diag_query},1,STARTUP_ESTOP,0,0,0,NONE,1,0,0,0".encode("ascii"),
+            time.monotonic_ns())
+        node._read_serial()
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node.safety.emergency_stop)
+
+    def test_pending_ramp_cfg_blocks_arming_until_both_acks(self):
+        import time
+        from types import SimpleNamespace
+
+        node, conn = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        self._sync_stationary_encoders(node)
+        self.assertEqual(node._ramp_cfg_status(), "pending")
+        conn.writes.clear()
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node.safety.emergency_stop)
+        self.assertFalse(node._estop_release_pending)
+        self.assertFalse(any(w.startswith("ESTOP,") and w.strip().endswith(",0") for w in conn.writes))
+        self.assertIn("waiting for firmware ACK", node.fault_reason)
+        # The refused release re-sent the config (a lost ACK must not lock the robot forever).
+        self.assertTrue(any(",RAMP," in w for w in conn.writes))
+        self.assertTrue(any(",RAMP_PROP," in w for w in conn.writes))
+        # One ACK is not enough.
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP"], "key": "RAMP", "ok": True})
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertFalse(node._estop_release_pending)
+        # Both ACKs: the release goes through to the firmware.
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP"], "key": "RAMP", "ok": True})
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP_PROP"], "key": "RAMP_PROP", "ok": True})
+        self.assertEqual(node._ramp_cfg_status(), "accepted")
+        conn.writes.clear()
+        node._on_emergency_stop(SimpleNamespace(data=False))
+        self.assertTrue(node._estop_release_pending)
+        self.assertTrue(any(w.startswith("ESTOP,") and w.strip().endswith(",0") for w in conn.writes))
+        node.reader._accept_line(
+            f"DIAG,{node._diag_query},0,NONE,0,0,0,NONE,1,0,0,0".encode("ascii"), time.monotonic_ns())
+        node._read_serial()
+        self.assertFalse(node.safety.emergency_stop)
+
+    def test_stop_and_disconnect_clear_spin_sync_and_cfg_state(self):
+        node, _ = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        node._spin_sync = {"dir": 1}
+        node._send_stop()
+        self.assertIsNone(node._spin_sync)
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP"], "key": "RAMP", "ok": True})
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP_PROP"], "key": "RAMP_PROP", "ok": True})
+        self.assertEqual(node._ramp_cfg_status(), "accepted")
+        node._spin_sync = {"dir": -1}
+        node._disconnect("test link loss")
+        self.assertIsNone(node._spin_sync)
+        self.assertEqual(node._cfg_state, {})
+        self.assertEqual(node._cfg_seq, {})
+        self.assertEqual(node._ramp_cfg_status(), "pending")  # not "accepted" without a link
+
+    def test_esp32_reboot_resends_ram_only_config(self):
+        node, conn = self._make_node(firmware_ramp_mps2=0.40, firmware_ramp_proportional=True)
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP"], "key": "RAMP", "ok": True})
+        node._on_firmware_status({"kind": "ACK_CFG", "sequence": node._cfg_seq["RAMP_PROP"], "key": "RAMP_PROP", "ok": True})
+        self.assertEqual(node._ramp_cfg_status(), "accepted")
+        self._sync_stationary_encoders(node)  # boot_id 99
+        conn.writes.clear()
+        import time
+        now_ns = time.monotonic_ns()
+        for seq, ts in ((1, 10), (2, 60)):  # ESP32 rebooted: new boot_id
+            node.reader._accept_line(f"ENC,7,{seq},0,0,{ts}".encode("ascii"), now_ns)
+        node._read_serial()
+        self.assertEqual(node.boot_change_total, 1)
+        cfg = [w for w in conn.writes if w.startswith("CFG,")]
+        self.assertTrue(any(w.endswith(",RAMP,0.40\n") for w in cfg), cfg)
+        self.assertTrue(any(w.endswith(",RAMP_PROP,1\n") for w in cfg), cfg)
+        self.assertEqual(node._ramp_cfg_status(), "pending")
+        self.assertTrue(node.safety.emergency_stop)
+        # /hardware/status carries the ramp handshake + spin-sync counters for the flight recorder
+        # (it starts 15-30 s after amr_hardware, so the connect-time ACK log never reaches it).
+        from types import SimpleNamespace
+        from unittest import mock
+        hw_globals = type(node)._publish_status.__globals__  # the stubbed module the node came from
+
+        class _Msg(SimpleNamespace):
+            OK, WARN, ERROR = 0, 1, 2
+
+            def __init__(self, **kw):
+                super().__init__(header=SimpleNamespace(stamp=None), **kw)
+        published = []
+        node.status_publisher = SimpleNamespace(publish=published.append)
+        with mock.patch.dict(hw_globals, {"DiagnosticStatus": _Msg, "KeyValue": _Msg,
+                                          "DiagnosticArray": _Msg}):
+            node._publish_status()
+        values = {kv.key: kv.value for kv in published[-1].status[0].values}
+        self.assertEqual(values["firmware_ramp_mps2"], "0.40")
+        self.assertEqual(values["firmware_ramp_proportional"], "true")
+        self.assertEqual(values["firmware_ramp_cfg"], "pending")
+        for key in ("spin_sync_max_hold_sec", "spin_sync_holds_total", "spin_sync_timeouts_total"):
+            self.assertIn(key, values)
+
+    def test_spin_sync_hold_is_live_tunable_and_validated(self):
+        from types import SimpleNamespace
+
+        node, _ = self._make_node()
+        node._spin_sync = {"dir": 1}
+        node._on_set_parameters([SimpleNamespace(name="spin_sync_max_hold_sec", value=0.5)])
+        self.assertEqual(node.spin_sync_max_hold, 0.5)
+        self.assertIsNone(node._spin_sync)
+        for bad in (-0.1, 3.5, float("nan"), True, "0.4"):
+            node._on_set_parameters([SimpleNamespace(name="spin_sync_max_hold_sec", value=bad)])
+            self.assertEqual(node.spin_sync_max_hold, 0.5)
+        before = node.max_wheel_velocity
+        node._on_set_parameters([SimpleNamespace(name="max_wheel_velocity", value=0.3)])
+        self.assertEqual(node.max_wheel_velocity, before)  # restart-only parameters refused
+        node._on_set_parameters([SimpleNamespace(name="max_wheel_velocity", value=0.3),
+                                 SimpleNamespace(name="spin_sync_max_hold_sec", value=0.2)])
+        self.assertEqual(node.spin_sync_max_hold, 0.5)  # mixed batch refused as a whole
+        node._on_set_parameters([SimpleNamespace(name="spin_sync_max_hold_sec", value=0)])
+        self.assertEqual(node.spin_sync_max_hold, 0.0)
+
     def test_nack_recognized_separately_and_never_counted_as_malformed(self):
         import time
         from types import SimpleNamespace

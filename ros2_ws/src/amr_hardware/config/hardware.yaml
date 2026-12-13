@@ -15,7 +15,25 @@ amr_hardware:
     max_linear_velocity: 0.22
     max_angular_velocity: 1.45
     max_wheel_velocity: 0.24  # Safe envelope: 2 * min_wheel_velocity (0.25) > max_wheel_velocity (0.24).
-    min_wheel_velocity: 0.125 # Eliminates firmware stall/overspeed band (0.001..0.124 m/s); inner wheel coasts at 0.0 in tight curves.
+    min_wheel_velocity: 0.125 # Eliminates firmware stall/overspeed band (0.001..0.124 m/s).
+    # Curves with |v| >= 0.125: inner wheel lifted to 0.125 (never 0). |v| < 0.125: any wheel under 0.125 is
+    # set to 0 (a slow curve can become a one-wheel pivot).
+    # In-place spin: hold the leading wheel at 0 up to this long so both wheels start together
+    # (the reversing wheel lags ~1 s; the base pivoted and drifted 5-15 cm). 0 = off.
+    # 2.0 s stalled the base (84 "Failed to make progress"), keep well under 3.5 s progress window.
+    # Off since 2026-12-12: 0.8 s hit its cap in 9 of 14 spins and each hold restarted the leading
+    # wheel from PWM 0. Cost: more drift per spin, watch the HOME wall clearance.
+    spin_sync_max_hold_sec: 0.0   # live: ros2 param set /amr_hardware spin_sync_max_hold_sec 0.8
+    # Firmware VEL wheel ramp, RAM-only CFG sent at every connect (needs firmware with RAMP).
+    # Legacy firmware: 0.20 m/s^2 for both wheels -> a 0.125/0.24 curve ran straight 0.6 s and
+    # 0->0.15 m/s took 1.0 s. Proportional: both wheels reach their targets together.
+    # Rollback without reflash: 0.20 + false. 0 = send nothing (firmware without RAMP).
+    firmware_ramp_mps2: 0.40
+    firmware_ramp_proportional: true
+    # Breakaway assist (needs firmware with CFG BREAKAWAY and NVS smooth_pi on): push harder while a
+    # driven wheel stands still. Off until bench-tested; switch with FW_BREAKAWAY in backend.env.
+    firmware_breakaway_assist: false
+    firmware_breakaway_hold_pwm: 0   # 80..150 = PWM kept once the wheel rolls; 0 = firmware default 115
     cmd_vel_timeout: 0.5
     encoder_timeout: 0.5
 

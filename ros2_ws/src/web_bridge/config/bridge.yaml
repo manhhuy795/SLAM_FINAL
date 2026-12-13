@@ -3,7 +3,8 @@ web_bridge:
     backend_url: http://127.0.0.1:8000
     robot_id: 1
     map_topic: /map
-    scan_topic: /scan
+    # /scan_fixed, not /scan: only the relayed scan has the LiDAR mounting correction.
+    scan_topic: /scan_fixed
     navigation_path_topic: /plan
     nav2_action_name: /navigate_to_pose
     navigation_poll_period_sec: 0.2

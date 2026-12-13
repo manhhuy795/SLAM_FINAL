@@ -42,6 +42,9 @@ class SerialReader:
         self.startup_boot_change_total = 0
         self.start_time = time.monotonic()
         self.last_valid_time = None
+        # Until this monotonic time a missing encoder frame is expected (the ESP32 loop blocks
+        # ~1.5 s while it recalibrates the MPU6050). Only set while ESTOP is latched.
+        self.quiet_until = 0.0
         self.previous_packet = None
         self.malformed_total = 0
         self.malformed_consecutive = 0
@@ -164,6 +167,10 @@ class SerialReader:
         self.previous_packet = packet
         self.last_valid_time = received_ns / 1_000_000_000
 
+    def _encoder_timed_out(self, now):
+        return (self.last_valid_time is not None and now >= self.quiet_until
+                and now - self.last_valid_time > self.encoder_timeout)
+
     def _run(self):
         while not self.stop_requested.is_set():
             try:
@@ -178,7 +185,7 @@ class SerialReader:
                     gap = (now - self._last_data_time) * 1000
                     self.max_serial_callback_gap_ms = max(self.max_serial_callback_gap_ms, gap)
                 self._last_data_time = now
-                if self.last_valid_time is not None and now - self.last_valid_time > self.encoder_timeout:
+                if self._encoder_timed_out(now):
                     self._trip("encoder timeout")
                     return
                 received_ns = time.monotonic_ns()
@@ -188,5 +195,5 @@ class SerialReader:
                         return
             if not self.synced and now - self.start_time > self.sync_seconds:
                 self._trip("serial synchronization timeout")
-            elif self.last_valid_time is not None and now - self.last_valid_time > self.encoder_timeout:
+            elif self._encoder_timed_out(now):
                 self._trip("encoder timeout")

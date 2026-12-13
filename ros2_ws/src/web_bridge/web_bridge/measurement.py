@@ -563,6 +563,19 @@ def read_slam_yaml_params(bringup_dir, slam_mode: str | None = "localization") -
     }
 
 
+IMU_STALE_S = 1.0
+
+
+def imu_health(last_imu_monotonic, now, required, timeout=IMU_STALE_S) -> dict:
+    """Heartbeat fields for the /imu/data stream the EKF fuses (None age = never received)."""
+    age = None if last_imu_monotonic is None else max(0.0, now - last_imu_monotonic)
+    return {
+        "imu_required": bool(required),
+        "imu_status": "ONLINE" if age is not None and age <= timeout else "OFFLINE",
+        "imu_age_ms": None if age is None else round(age * 1000.0, 1),
+    }
+
+
 def _flag_on(val) -> bool:
     return str(val if val is not None else "").strip().lower() in {"1", "true", "yes"}
 
@@ -593,6 +606,7 @@ def evaluate_config_flags(
 
     ekf_eff = use_ekf_decl
     auto_reloc_eff = auto_reloc_decl
+    imu_ok = None
 
     if isinstance(runtime_topics, dict):
         slip_pubs = runtime_topics.get("odom_slip_aware_publishers")
@@ -604,6 +618,17 @@ def evaluate_config_flags(
                     f"subscribers={slip_subs} (EKF pipeline inactive)."
                 )
                 ekf_eff = False
+                slip_eff = False
+        if use_ekf_decl and "imu_age_s" in runtime_topics:
+            imu_age = runtime_topics.get("imu_age_s")
+            imu_ok = imu_age is not None and float(imu_age) <= IMU_STALE_S
+            if not imu_ok:
+                warnings.append(
+                    "USE_EKF=1 but /imu/data is silent ("
+                    + ("never received" if imu_age is None else f"{float(imu_age):.1f} s")
+                    + "): the EKF runs on wheel odometry only and slip-aware falls back. "
+                    "Reset the ESP32 with the robot standing still, then check the MPU6050 wiring."
+                )
                 slip_eff = False
         reloc_pubs = runtime_topics.get("localization_health_publishers")
         if auto_reloc_decl and reloc_pubs is not None and int(reloc_pubs) == 0:
@@ -621,6 +646,8 @@ def evaluate_config_flags(
         label = "C_ekf_slip"
     else:
         label = "custom"
+    if imu_ok is False:
+        label = "custom"  # not comparable with B/C runs, which fuse the gyro
 
     return {
         "use_ekf_effective": ekf_eff,
@@ -628,6 +655,7 @@ def evaluate_config_flags(
         "auto_reloc_effective": auto_reloc_eff,
         "config_label": label,
         "config_warnings": warnings,
+        "imu_ok": imu_ok,
     }
 
 

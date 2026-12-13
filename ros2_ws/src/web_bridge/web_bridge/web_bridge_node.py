@@ -25,7 +25,7 @@ from rclpy.qos import (
     DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data,
 )
 from rclpy.time import Time
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import Bool, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -39,6 +39,7 @@ from .measurement import (
     collect_run_config,
     consistent_map_pose,
     evaluate_config_flags,
+    imu_health,
     is_yaw_controlled,
     make_snapshot,
     se2_compose,
@@ -306,6 +307,14 @@ class WebBridge(Node):
         self.hardware_sub = (self.create_subscription(
             DiagnosticArray, "/hardware/status", self._hardware_status_callback, 10,
         ) if self.telemetry_source == "HARDWARE" else None)
+        # IMU freshness only (the EKF fuses it); the firmware never streams IMU when the MPU6050
+        # calibration at ESP32 boot fails, and nothing else would notice.
+        self._imu_monitor = self.telemetry_source == "HARDWARE"
+        self._imu_required = os.environ.get("USE_EKF", "").strip().lower() in {"1", "true", "yes"}
+        self._last_imu_monotonic = None
+        self.imu_sub = (self.create_subscription(
+            Imu, "/imu/data", self._imu_callback, qos_profile_sensor_data,
+        ) if self._imu_monitor else None)
         self.motor_telemetry_sub = (self.create_subscription(
             String, "/hardware/motor_telemetry", self._motor_telemetry_callback, 10,
         ) if self.telemetry_source == "HARDWARE" else None)
@@ -714,6 +723,9 @@ class WebBridge(Node):
             "yaw": quaternion_to_yaw(transform.transform.rotation),
         }
 
+    def _imu_callback(self, _msg):
+        self._last_imu_monotonic = time.monotonic()
+
     def _publish_updates(self):
         now = time.monotonic()
 
@@ -810,6 +822,8 @@ class WebBridge(Node):
                     **self._scan.snapshot(now),
                     "localization_available": self._last_pose is not None,
                     "tf_available": self._last_pose is not None,
+                    **(imu_health(self._last_imu_monotonic, now, self._imu_required)
+                       if getattr(self, "_imu_monitor", False) else {}),
                     "timestamp": time.time(),
                     **(self.real_maps.snapshot()
                        if getattr(self, "real_maps", None) is not None else {}),
@@ -1626,13 +1640,17 @@ class WebBridge(Node):
             reloc_pubs = int(self.count_publishers("/localization/health"))
         except Exception:
             return None
-        return {
+        topics = {
             "odom_slip_aware_publishers": slip_pubs,
             "odom_slip_aware_subscribers": slip_subs,
             "odom_slip_aware_active": slip_pubs > 0 and slip_subs > 0,
             "localization_health_publishers": reloc_pubs,
             "localization_health_active": reloc_pubs > 0,
         }
+        if getattr(self, "_imu_monitor", False):
+            last = self._last_imu_monotonic
+            topics["imu_age_s"] = None if last is None else round(time.monotonic() - last, 3)
+        return topics
 
     def _current_run_config(self):
         base = getattr(self, "_run_config", None)

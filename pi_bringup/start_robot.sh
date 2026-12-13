@@ -13,6 +13,19 @@ LIDAR_Y="${LIDAR_Y:-0.0}"
 LIDAR_Z="${LIDAR_Z:-0.15}"
 LIDAR_YAW="${LIDAR_YAW:--0.045}"
 SCAN_MIN_RANGE="${SCAN_MIN_RANGE:-0.16}"
+SCAN_STAMP_MIDPOINT_FRACTION="${SCAN_STAMP_MIDPOINT_FRACTION:-0.5}"
+SCAN_STAMP_OFFSET_SEC="${SCAN_STAMP_OFFSET_SEC:-0.0}"
+# Real LiDAR pose minus the declared LIDAR_X/Y/YAW, applied to the beams by scan_fix.py.
+# Measured 2026-12-12 (340 SLAM corrections, after the LiDAR was levelled). Whenever the LiDAR
+# is touched: drive a benchmark, rerun tools/calibrate_lidar_mount.py. All 0 = off.
+# Keep LIDAR_X/Y/YAW as they were when the map was built (changing them smears the saved map).
+LIDAR_FIX_YAW_DEG="${LIDAR_FIX_YAW_DEG:-9.3}"
+LIDAR_FIX_X="${LIDAR_FIX_X:--0.028}"
+LIDAR_FIX_Y="${LIDAR_FIX_Y:-0.013}"
+# rclpy refuses an integer ("0") for a double parameter: always pass a decimal point.
+for _v in SCAN_MIN_RANGE SCAN_STAMP_MIDPOINT_FRACTION SCAN_STAMP_OFFSET_SEC LIDAR_FIX_YAW_DEG LIDAR_FIX_X LIDAR_FIX_Y; do
+  LC_ALL=C printf -v "$_v" '%.4f' "${!_v}"
+done
 SLAM_MODE="${SLAM_MODE:-mapping}"
 # Saved slam_toolbox map under $ROOT_DIR/maps/<MAP_NAME>.{posegraph,data} (localization) and
 # the default name reported to the web UI / benchmark run_config (both modes).
@@ -34,6 +47,23 @@ else
 fi
 export SLIP_AWARE_EFFECTIVE
 IMU_YAW_SIGN="${IMU_YAW_SIGN:-1}"
+# Optional firmware ramp override (empty = hardware.yaml). Rollback without reflash:
+# FW_RAMP_MPS2=0.20 FW_RAMP_PROP=false in backend.env, then restart amr-robot.service.
+FW_RAMP_MPS2="${FW_RAMP_MPS2:-}"
+FW_RAMP_PROP="${FW_RAMP_PROP:-}"
+# Breakaway assist (true/false, or 80-150 = on with that hold PWM; empty = hardware.yaml, off). Rollback: FW_BREAKAWAY=false + restart.
+FW_BREAKAWAY="${FW_BREAKAWAY:-}"; FW_BREAKAWAY="${FW_BREAKAWAY,,}"
+# A typo here must not keep amr_hardware from starting: ignore it and drive without the assist.
+if [[ -n "$FW_BREAKAWAY" && ! "$FW_BREAKAWAY" =~ ^(true|false|0|1|[89][0-9]|1[0-4][0-9]|150)$ ]]; then
+  echo "[start_robot] WARNING: FW_BREAKAWAY='$FW_BREAKAWAY' ignored (use true, false or 80-150); assist OFF" >&2
+  FW_BREAKAWAY="false"
+fi
+# Pass each override only when set: ros2 launch rejects an empty "name:=" argument
+# (RuntimeError: malformed launch argument) and amr_hardware would never start.
+HW_FW_ARGS=()
+if [[ -n "$FW_RAMP_MPS2" ]]; then HW_FW_ARGS+=("firmware_ramp_mps2:=$FW_RAMP_MPS2"); fi
+if [[ -n "$FW_RAMP_PROP" ]]; then HW_FW_ARGS+=("firmware_ramp_proportional:=$FW_RAMP_PROP"); fi
+if [[ -n "$FW_BREAKAWAY" ]]; then HW_FW_ARGS+=("firmware_breakaway_assist:=$FW_BREAKAWAY"); fi
 FLIGHT_LOG="${FLIGHT_LOG:-1}"
 ENABLE_CAMERA="${ENABLE_CAMERA:-1}"
 LIDAR_WATCHDOG="${LIDAR_WATCHDOG:-1}"  # 1 = restart LD14 driver after USB re-enumeration
@@ -97,7 +127,8 @@ trap cleanup INT TERM EXIT
 
 if [[ "$USE_EKF" == "1" ]]; then
   echo "[1/5] Starting amr_hardware (/dev/ttyAMA2, IMU->EKF mode)..."
-  ros2 launch amr_hardware hardware.launch.py publish_odom_tf:=false imu_yaw_sign:="$IMU_YAW_SIGN" &
+  ros2 launch amr_hardware hardware.launch.py publish_odom_tf:=false imu_yaw_sign:="$IMU_YAW_SIGN" \
+    "${HW_FW_ARGS[@]}" &
   PIDS+=($!)
   sleep 3
   if [[ "$SLIP_AWARE" == "1" ]]; then SLIP_INFLATE=true; else SLIP_INFLATE=false; fi
@@ -110,13 +141,20 @@ if [[ "$USE_EKF" == "1" ]]; then
   sleep 3
 else
   echo "[1/5] Starting amr_hardware (/dev/ttyAMA2, publishing /odom + /imu/data)..."
-  ros2 launch amr_hardware hardware.launch.py publish_odom_tf:=true imu_yaw_sign:="$IMU_YAW_SIGN" &
+  ros2 launch amr_hardware hardware.launch.py publish_odom_tf:=true imu_yaw_sign:="$IMU_YAW_SIGN" \
+    "${HW_FW_ARGS[@]}" &
   PIDS+=($!)
   sleep 3
 fi
 
-echo "[2/5] Starting scan_fix (min_range_m=$SCAN_MIN_RANGE) & LDLiDAR LD14..."
-python3 "$SCRIPT_DIR/scan_fix.py" --ros-args -p min_range_m:="$SCAN_MIN_RANGE" &
+echo "[2/5] Starting scan_fix (min_range_m=$SCAN_MIN_RANGE, stamp_midpoint_fraction=$SCAN_STAMP_MIDPOINT_FRACTION, stamp_offset_sec=$SCAN_STAMP_OFFSET_SEC, mount_fix=$LIDAR_FIX_YAW_DEG deg/$LIDAR_FIX_X/$LIDAR_FIX_Y m) & LDLiDAR LD14..."
+python3 "$SCRIPT_DIR/scan_fix.py" --ros-args \
+  -p min_range_m:="$SCAN_MIN_RANGE" \
+  -p stamp_midpoint_fraction:="$SCAN_STAMP_MIDPOINT_FRACTION" \
+  -p stamp_offset_sec:="$SCAN_STAMP_OFFSET_SEC" \
+  -p mount_yaw_deg:="$LIDAR_FIX_YAW_DEG" \
+  -p mount_x_m:="$LIDAR_FIX_X" \
+  -p mount_y_m:="$LIDAR_FIX_Y" &
 PIDS+=($!)
 LIDAR_MOUNT_ARGS=(publish_mount_tf:=true x:="$LIDAR_X" y:="$LIDAR_Y" z:="$LIDAR_Z"
   roll:=0.0 pitch:=0.0 yaw:="$LIDAR_YAW")

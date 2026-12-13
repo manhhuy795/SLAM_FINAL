@@ -63,7 +63,7 @@ def get_tel_command(sequence: int) -> str:
     return f"GET,{sequence},TEL\n"
 
 
-def cfg_command(sequence: int, key: str, value: int) -> str:
+def cfg_command(sequence: int, key: str, value: "int | float | str") -> str:
     return f"CFG,{sequence},{key},{value}\n"
 
 

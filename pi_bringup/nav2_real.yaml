@@ -104,7 +104,10 @@ controller_server:
       rotate_to_heading_angular_vel: 1.35
       transform_tolerance: 1.0
       use_velocity_scaled_lookahead_dist: true
-      min_approach_linear_velocity: 0.16
+      # 0.16 coasted a median 3.4 cm (p90 7.2) after "Reached the goal": 29% of arrivals
+      # settled outside the 6 cm tolerance (benchmarks 2026-12-11). Coast ~ v^2: 0.13 -> ~2.2 cm.
+      # Must stay >= 0.125: below min_wheel_velocity amr_hardware zeroes the wheels (no lift).
+      min_approach_linear_velocity: 0.13
       approach_velocity_scaling_dist: 0.30
       use_collision_detection: true
       max_allowed_time_to_collision_up_to_carrot: 0.35
@@ -297,11 +300,22 @@ velocity_smoother:
     feedback: "OPEN_LOOP"
     max_velocity: [0.20, 0.0, 1.40]
     min_velocity: [-0.18, 0.0, -1.40]
-    max_accel: [0.80, 0.0, 8.0]
-    max_decel: [-1.5, 0.0, -9.0]
+    # Smoother -> amr_hardware hand-off (replay of the exact Jazzy smootherTimer on the
+    # 2026-12-11 20:34 / 21:27 cmd_vel_nav streams). scale_velocities couples the axes: one eta
+    # for v and w, so at a curve start, a spin->drive switch or a stop from a curve the w limit
+    # held v under 0.125, the linear deadband then zeroed it while w >= 0.15 went through, and
+    # amr_hardware shaped that as a PURE SPIN (inner wheel backward). Ticks driving the inner
+    # wheel backward while Nav2 drove forward: accel 0.8 = 987, accel 2.6 = 109, linear
+    # deadband 0 = 9. amr_hardware already zeroes wheels under min_wheel_velocity (0.125), so
+    # the linear deadband is not needed. max_decel angular -28 (1.4 rad/s per 50 ms tick) lets w
+    # reach 0 no later than v when stopping: false spins at stops 106 -> 10.
+    # Accel 2.6 (>= 0.125 * 20): v clears the host minimum in the first tick; the real
+    # acceleration is the firmware wheel ramp (CFG RAMP 0.40 m/s^2, proportional per wheel).
+    max_accel: [2.6, 0.0, 8.0]
+    max_decel: [-1.5, 0.0, -28.0]
     odom_topic: "odom"
     odom_duration: 0.1
-    deadband_velocity: [0.125, 0.0, 0.05]
+    deadband_velocity: [0.0, 0.0, 0.05]
     velocity_timeout: 1.0
 
 collision_monitor:

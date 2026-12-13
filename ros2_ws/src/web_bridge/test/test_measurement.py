@@ -8,6 +8,7 @@ import pytest
 
 from web_bridge.measurement import (
     HCM_TZ,
+    imu_health,
     MapOdomHistory,
     RecoveryReasonTracker,
     SettleDetector,
@@ -247,6 +248,30 @@ def test_config_flags_warnings_and_labels():
     assert bad_rt["slip_aware_effective"] is False
     assert bad_rt["config_label"] == "A_baseline"
     assert any("/odom_slip_aware" in w for w in bad_rt["config_warnings"])
+
+
+def test_silent_imu_flags_ekf_runs_as_custom():
+    ok_rt = {"odom_slip_aware_publishers": 1, "odom_slip_aware_subscribers": 1}
+    good = evaluate_config_flags("1", "1", "0", runtime_topics=dict(ok_rt, imu_age_s=0.02))
+    assert good["config_label"] == "C_ekf_slip" and good["imu_ok"] is True
+    assert good["config_warnings"] == []
+    # firmware never streamed IMU (MPU6050 calibration failed at ESP32 boot)
+    never = evaluate_config_flags("1", "1", "0", runtime_topics=dict(ok_rt, imu_age_s=None))
+    assert never["imu_ok"] is False and never["config_label"] == "custom"
+    assert never["slip_aware_effective"] is False
+    assert any("/imu/data is silent (never received)" in w for w in never["config_warnings"])
+    stale = evaluate_config_flags("1", "0", "0", runtime_topics=dict(ok_rt, imu_age_s=4.2))
+    assert stale["config_label"] == "custom" and any("4.2 s" in w for w in stale["config_warnings"])
+    # the IMU is not used without the EKF, and old callers without imu_age_s are unchanged
+    assert evaluate_config_flags("0", "0", "0", runtime_topics={"imu_age_s": None})["config_label"] == "A_baseline"
+    assert evaluate_config_flags("1", "1", "0", runtime_topics=ok_rt)["imu_ok"] is None
+
+
+def test_imu_health_heartbeat_fields():
+    assert imu_health(None, 10.0, True) == {"imu_required": True, "imu_status": "OFFLINE", "imu_age_ms": None}
+    assert imu_health(9.98, 10.0, True)["imu_status"] == "ONLINE"
+    late = imu_health(8.0, 10.0, False)
+    assert late == {"imu_required": False, "imu_status": "OFFLINE", "imu_age_ms": 2000.0}
 
 
 def test_recovery_reason_tracker_filters_and_truncates():

@@ -15,7 +15,7 @@ from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool, String
 from tf2_ros import TransformBroadcaster
 
-from .imu_calibration import GyroBiasTracker
+from .imu_calibration import GyroBiasTracker, imu_stream_state
 from .kinematics import EncoderOdometry, twist_to_wheel_velocities
 from .protocol import (
     RECOVERABLE_FAULTS,
@@ -75,6 +75,34 @@ class HardwareBridgeNode(Node):
         self.min_wheel_velocity = max(0.0, float(self.declare_parameter(
             "min_wheel_velocity", 0.0,
         ).value))
+        # Spin-start sync (see _sync_spin_start); 0 disables it. Changeable at runtime.
+        self.spin_sync_max_hold = max(0.0, float(self.declare_parameter(
+            "spin_sync_max_hold_sec", 0.8,
+        ).value))
+        # Firmware production VEL ramp, sent as RAM-only CFG at every connect (ESTOP active).
+        # 0 = send nothing (firmware without RAMP support NACKs CFG -> fault).
+        # 0.20 + proportional false = exact legacy behaviour (rollback without reflash).
+        self.firmware_ramp_mps2 = float(self.declare_parameter(
+            "firmware_ramp_mps2", 0.0,
+        ).value)
+        if not math.isfinite(self.firmware_ramp_mps2) or not (
+                self.firmware_ramp_mps2 == 0.0 or 0.10 <= self.firmware_ramp_mps2 <= 0.40):
+            raise ValueError("firmware_ramp_mps2 must be 0 (off) or within [0.10, 0.40] (firmware ROS2_RAMP_MAX_MPS2)")
+        self.firmware_ramp_proportional = bool(self.declare_parameter(
+            "firmware_ramp_proportional", False,
+        ).value)
+        # Firmware breakaway assist (CFG BREAKAWAY, RAM only): more PWM while a driven wheel stands
+        # still. Always sent, 0 included: a service restart does not reboot the ESP32. Firmware
+        # without it rejects the key; that is logged and never blocks driving.
+        self.firmware_breakaway_assist = bool(self.declare_parameter(
+            "firmware_breakaway_assist", False,
+        ).value)
+        # PWM kept once the wheel rolls; 0 = firmware default (115).
+        self.firmware_breakaway_hold_pwm = int(self.declare_parameter(
+            "firmware_breakaway_hold_pwm", 0,
+        ).value)
+        if self.firmware_breakaway_hold_pwm and not 80 <= self.firmware_breakaway_hold_pwm <= 150:
+            raise ValueError("firmware_breakaway_hold_pwm must be 0 (firmware default) or within [80, 150]")
         self.cmd_vel_timeout = self._positive("cmd_vel_timeout", 0.5)
         self.encoder_timeout = self._positive("encoder_timeout", 0.5)
         self.serial_port = self.declare_parameter(
@@ -175,6 +203,20 @@ class HardwareBridgeNode(Node):
         self._last_wheel_deltas = (0, 0)
         self._raw_wheel_mps = (0.0, 0.0)
         self._est_wheel_mps = (0.0, 0.0)
+        self._spin_sync = None
+        self.spin_sync_holds_total = 0
+        self.spin_sync_timeouts_total = 0
+        # Firmware CFG handshake: key -> "pending" | "accepted" | "rejected" (reset at every connect
+        # and ESP32 reboot). A rejected RAMP/RAMP_PROP blocks ESTOP release until reconnect: the
+        # firmware NACK alone does not latch a fault, and the next DIAG reports STARTUP_ESTOP only.
+        self._cfg_state = {}
+        self._cfg_seq = {}
+        # Silent-IMU recovery (see _maybe_recalibrate_imu). The backoff survives reconnects.
+        self._imu_cal_until = 0.0
+        self._imu_cal_next = 0.0
+        self._imu_cal_attempts = 0
+        self.imu_recalibrations_total = 0
+        self._last_wheel_motion_time = time.monotonic()
         self.startup_rejected_total = 0
         self._startup_logged = 0
         self.encoder_timeout_total = 0
@@ -217,10 +259,97 @@ class HardwareBridgeNode(Node):
         self.create_timer(0.05, self._watchdog, clock=wall_clock)
         self.create_timer(self.reconnect_interval, self._connect, clock=wall_clock)
         self.create_timer(0.5, self._publish_status, clock=wall_clock)
-        self.add_on_set_parameters_callback(lambda params: SetParametersResult(
-            successful=False, reason="Hardware parameters require a node restart",
-        ))
+        self.add_on_set_parameters_callback(self._on_set_parameters)
         self._connect()
+
+    def _on_set_parameters(self, params):
+        # Only spin_sync_max_hold_sec is live-tunable; everything else needs a restart.
+        for param in params:
+            if param.name != "spin_sync_max_hold_sec":
+                return SetParametersResult(
+                    successful=False, reason="Hardware parameters require a node restart",
+                )
+            value = param.value
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or not 0.0 <= value <= 3.0):
+                return SetParametersResult(
+                    successful=False, reason="spin_sync_max_hold_sec must be within [0, 3]",
+                )
+        for param in params:
+            self.spin_sync_max_hold = float(param.value)
+            self._spin_sync = None
+        return SetParametersResult(successful=True)
+
+    def _send_cfg(self, key, value):
+        seq = self._next_sequence()
+        self._cfg_state[key] = "pending"
+        self._cfg_seq[key] = seq
+        self._write(cfg_command(seq, key, value))
+
+    def _send_firmware_config(self):
+        """RAM-only firmware settings. Sent at connect and again after an ESP32 reboot, which
+        silently returns the firmware to its defaults (IMU stream off, legacy 0.20 ramp)."""
+        self._cfg_state = {}
+        self._cfg_seq = {}
+        if getattr(self, "enable_imu", False):
+            self._send_cfg("IMU", 1)
+        if getattr(self, "firmware_ramp_mps2", 0.0) > 0.0:
+            self._send_cfg("RAMP", f"{self.firmware_ramp_mps2:.2f}")
+            self._send_cfg("RAMP_PROP", 1 if self.firmware_ramp_proportional else 0)
+        self._send_breakaway_cfg()
+
+    def _send_breakaway_cfg(self):
+        self._send_cfg("BREAKAWAY", (getattr(self, "firmware_breakaway_hold_pwm", 0) or 1)
+                       if getattr(self, "firmware_breakaway_assist", False) else 0)
+
+    # The firmware calibrates the MPU6050 once, at boot. If the robot moves in that ~1.5 s (power
+    # switch, ESP32 reset button) it keeps imuOK=false and never streams IMU, with a healthy sensor.
+    # CFG,CALIMU,1 repeats that calibration (RAM only: no NVS, no PID) and also wakes an MPU6050
+    # that browned out into sleep mode. The firmware accepts CFG only while ESTOP is latched and
+    # its loop blocks meanwhile, so encoder frames stop: the reader tolerates that gap.
+    IMU_CAL_STILL_SEC = 2.0
+    IMU_CAL_WINDOW_SEC = 3.0
+    IMU_CAL_RETRY_SEC = (5.0, 10.0, 20.0, 40.0, 60.0)
+
+    def _imu_calibrating(self, now):
+        return now < self._imu_cal_until and self._cfg_state.get("CALIMU") == "pending"
+
+    def _maybe_recalibrate_imu(self, now):
+        online, _ = imu_stream_state(
+            self.enable_imu, self.connection is not None,
+            self._imu_connect_time, self._last_imu_time, now,
+        )
+        if (online is not False or now < self._imu_cal_next or self.calibrated_vel
+                or not self.safety.emergency_stop or not self.firmware_estop_confirmed
+                or not self.firmware_estop or self._estop_release_pending
+                or self._fault_ack_pending is not None
+                or self._diag_query is not None or self._tel_query is not None
+                or self._last_wheel_deltas != (0, 0)
+                or now - self._last_wheel_motion_time < self.IMU_CAL_STILL_SEC):
+            return False
+        retry = self.IMU_CAL_RETRY_SEC[min(self._imu_cal_attempts, len(self.IMU_CAL_RETRY_SEC) - 1)]
+        self._imu_cal_attempts += 1
+        self.imu_recalibrations_total += 1
+        self._imu_cal_next = now + self.IMU_CAL_WINDOW_SEC + retry
+        self._imu_cal_until = now + self.IMU_CAL_WINDOW_SEC
+        self.reader.quiet_until = self._imu_cal_until
+        self.get_logger().warning(
+            f"IMU silent: recalibrating the MPU6050 (attempt {self._imu_cal_attempts}); "
+            "keep the robot still for 2 s"
+        )
+        self._send_cfg("CALIMU", 1)
+        self._send_cfg("IMU", 1)  # runs after the calibration; also covers a lost connect-time CFG
+        return True
+
+    def _ramp_cfg_status(self):
+        if getattr(self, "firmware_ramp_mps2", 0.0) <= 0.0:
+            return "off"
+        states = [self._cfg_state.get(k) for k in ("RAMP", "RAMP_PROP")]
+        if "rejected" in states:
+            return "rejected"
+        if all(v == "accepted" for v in states):
+            return "accepted"
+        return "pending"
 
     def _positive(self, name, default):
         value = float(self.declare_parameter(name, default).value)
@@ -273,6 +402,8 @@ class HardwareBridgeNode(Node):
             self._tel_last_seq = None
             self.last_telemetry = None
             self._last_wheel_deltas = (0, 0)
+            self._imu_connect_time = time.monotonic()
+            self._last_imu_time = None
             self._raw_wheel_mps = (0.0, 0.0)
             self._est_wheel_mps = (0.0, 0.0)
             self.gyro_bias.reset()
@@ -282,8 +413,7 @@ class HardwareBridgeNode(Node):
             self._write(emergency_stop_command(
                 self._next_sequence(), self.safety.emergency_stop,
             ))
-            if self.enable_imu:
-                self._write(cfg_command(self._next_sequence(), "IMU", 1))
+            self._send_firmware_config()
             if self.connection is None:
                 return
             connection = self.connection
@@ -328,6 +458,10 @@ class HardwareBridgeNode(Node):
         self._last_wheel_deltas = (0, 0)
         self._raw_wheel_mps = (0.0, 0.0)
         self._est_wheel_mps = (0.0, 0.0)
+        self._spin_sync = None
+        # No link, no firmware config: /hardware/status must not keep reporting "accepted".
+        self._cfg_state = {}
+        self._cfg_seq = {}
         reader, self.reader = self.reader, None
         if reader is not None:
             reader.stop()
@@ -547,6 +681,13 @@ class HardwareBridgeNode(Node):
         )
 
     def _on_nack(self, nack):
+        if nack.sequence == self._cfg_seq.get("CALIMU"):
+            self._cfg_state["CALIMU"] = "rejected"  # failed calibration, not a protocol fault
+            return
+        if nack.sequence == self._cfg_seq.get("BREAKAWAY"):
+            if self._cfg_state.get("BREAKAWAY") != "rejected":  # its ACK,REJECTED line was lost
+                self._on_cfg_ack({"sequence": nack.sequence, "key": "BREAKAWAY", "ok": False})
+            return  # optional feature: drive without it
         self.nack_total += 1
         self.last_nack_seq = nack.sequence
         self.last_nack_code = nack.reject_code
@@ -560,8 +701,49 @@ class HardwareBridgeNode(Node):
             self.firmware_fault = nack.reject_code
         self._fault(f"firmware NACK seq={nack.sequence}: {nack.reject_code}")
 
+    def _on_cfg_ack(self, status):
+        key = status.get("key")
+        if key not in self._cfg_seq or status.get("sequence") != self._cfg_seq[key]:
+            return  # reply to a CFG from an earlier connect / boot: not ours anymore
+        ok = bool(status.get("ok"))
+        self._cfg_state[key] = "accepted" if ok else "rejected"
+        if key in ("RAMP", "RAMP_PROP"):
+            if ok:
+                value = (f"{self.firmware_ramp_mps2:.2f} m/s^2" if key == "RAMP"
+                         else str(bool(self.firmware_ramp_proportional)).lower())
+                self.get_logger().info(f"firmware {key} accepted: {value}")
+            else:
+                self.fault_reason = (
+                    f"firmware rejected CFG {key} (firmware without RAMP?): flash the current "
+                    "firmware or set firmware_ramp_mps2: 0; ESTOP stays latched"
+                )
+                self.get_logger().error(self.fault_reason)
+        elif key == "BREAKAWAY" and not ok:
+            if self.firmware_breakaway_assist:
+                self.get_logger().error(
+                    "firmware rejected CFG BREAKAWAY: old firmware (or one without hold PWM support), "
+                    "or smooth_pi is off in NVS; "
+                    "driving WITHOUT the breakaway assist"
+                )
+        elif key == "CALIMU":
+            if ok:
+                self.gyro_bias.reset()  # the firmware now subtracts a new bias
+                self.get_logger().info("MPU6050 recalibrated")
+            else:
+                self.get_logger().error(
+                    "MPU6050 recalibration failed: the robot moved, or the sensor does not answer "
+                    "on I2C (0x68). Will retry while ESTOP is latched."
+                )
+        elif ok:
+            self.get_logger().info(f"firmware {key} accepted")
+        else:
+            self.get_logger().error(f"firmware rejected CFG {key}")
+
     def _on_firmware_status(self, status):
         kind = status.get("kind")
+        if kind == "ACK_CFG":
+            self._on_cfg_ack(status)
+            return
         if kind == "ACK_FAULT_ACK":
             seq_str = str(status.get("sequence")) if status.get("sequence") is not None else None
             if (
@@ -706,6 +888,7 @@ class HardwareBridgeNode(Node):
             self.safety.set_emergency_stop(True)
         self.left_target = self.right_target = 0.0
         self.safety.motion_command_active = False
+        self._spin_sync = None  # a STOP ends any spin-start hold; the next spin starts fresh
         if self._shutting_down:
             return
         self._write(stop_command(self._next_sequence()))
@@ -781,7 +964,9 @@ class HardwareBridgeNode(Node):
                         left_target = math.copysign(spin_floor, left_target)
                     if abs(right_target) < spin_floor:
                         right_target = math.copysign(spin_floor, right_target)
+                    left_target, right_target = self._sync_spin_start(left_target, right_target, now)
                 else:
+                    self._spin_sync = None
                     # Forward/reverse curve: never zero the inner wheel while driving (|linear.x| >= min_w),
                     # because one-wheel pivots stall under payload and cause left-right ping-pong stutter.
                     # Lift inner wheel to min_w and shift outer wheel (clamped to max_wheel_velocity).
@@ -798,31 +983,114 @@ class HardwareBridgeNode(Node):
                         if abs(right_target) < min_w:
                             right_target = 0.0
             # Firmware envelope guard:
-            # 1) Coast-down (PWM=0) if measured speed > max(0.11, 1.45*|target|) to prevent
-            #    non-ackable LEFT/RIGHT_OVERSPEED (measured > 2*|target| for 180 ms).
+            # 1) Overspeed: coast (0) above max(0.11, 1.45*|target|), before the firmware
+            #    LEFT/RIGHT_OVERSPEED latch (measured > 2*|target| for 180 ms). This cut is also the
+            #    only real speed limiter: the firmware PI sheds PWM too slowly (PWM 75 -> 0.28 m/s).
+            #    Lifting the target to measured/1.45 instead let wheels run away to 0.33 m/s on a
+            #    0.20 command: base 0.24-0.29 m/s, 7 cm coast past goals, nose on the DE_DO_2 wall,
+            #    goal FAILED (flight 2026-12-12 14:06, 1067 lifts). Do not reintroduce the lift.
             # 2) Zero-crossing coast (PWM=0) if wheel is rolling opposite to target (< -0.015 m/s)
             #    to prevent non-ackable LEFT/RIGHT_ENCODER_SIGN (400 ms) and REVERSAL_NOT_STOPPED.
             if self.last_encoder_time is not None and now - self.last_encoder_time <= 0.25:
                 raw_l, raw_r = self._raw_wheel_mps
                 est_l, est_r = self._est_wheel_mps
-                if abs(left_target) > 0.001:
-                    s_l = 1.0 if left_target > 0.0 else -1.0
-                    if (
-                        max(raw_l * s_l, est_l * s_l) > max(0.11, 1.45 * abs(left_target))
-                        or min(raw_l * s_l, est_l * s_l) < -0.015
-                    ):
-                        left_target = 0.0
-                if abs(right_target) > 0.001:
-                    s_r = 1.0 if right_target > 0.0 else -1.0
-                    if (
-                        max(raw_r * s_r, est_r * s_r) > max(0.11, 1.45 * abs(right_target))
-                        or min(raw_r * s_r, est_r * s_r) < -0.015
-                    ):
-                        right_target = 0.0
+                left_target = self._envelope_guard(left_target, raw_l, est_l)
+                right_target = self._envelope_guard(right_target, raw_r, est_r)
             self.left_target, self.right_target = left_target, right_target
             self._write(velocity_command(
                 self._next_sequence(), self.left_target, self.right_target,
             ))
+
+    COAST_GUARD_RATIO = 1.45
+
+    def _envelope_guard(self, target, raw, est):
+        if abs(target) <= 0.001:
+            return target
+        sign = 1.0 if target > 0.0 else -1.0
+        if (max(raw * sign, est * sign) > max(0.11, self.COAST_GUARD_RATIO * abs(target))
+                or min(raw * sign, est * sign) < -0.015):
+            return 0.0
+        return target
+
+    # Spin-start synchronisation. The wheel that must turn backward needs ~1 s (p90 2.6 s,
+    # 473 spins, flight logs 2026-12-10/11) to get going: firmware REVERSAL hold (>= 150 ms
+    # at standstill) + 0.20 m/s^2 reference ramp + breakaway under payload. The other wheel
+    # starts at once, so an "in-place" spin pivots about the stalled wheel and the base
+    # translates (median 4.8 cm, p90 12-15 cm). At HOME (wall 25.5 cm ahead) that drift put
+    # the footprint on a lethal cell: RPP and BackUp both refuse to move -> goal FAILED
+    # (6 of 8 HOME stalls on 2026-12-11). Hold the leading wheel at 0 until the lagging one
+    # really turns its way, then release both for the rest of the spin.
+    # The hold is capped: alone, the reversing wheel cannot turn the loaded base (2 s cap,
+    # run 2026-12-11 21:27: 3% engaged within 0.6 s, 84/86 "Failed to make progress" were
+    # spins held still). Released after the cap, both wheels start together with ~1 cm drift.
+    # The cap counts only while the lagging wheel CAN receive its command: coming out of a
+    # forward drive, the zero-crossing guard below zeroes it until est decays (alpha 0.18,
+    # 0.6-0.9 s). Counting from the spin start spent the whole cap there (0/194 spins from
+    # driving engaged within 0.8 s, flight 21:27). While it is blocked both wheels are 0, so the
+    # base brakes straight instead of pivoting; SPIN_SYNC_BLOCKED_MAX_SEC bounds that phase.
+    SPIN_SYNC_ENGAGE_MPS = 0.03
+    SPIN_SYNC_GAP_SEC = 0.3
+    SPIN_SYNC_BLOCKED_MAX_SEC = 1.0
+    ZERO_CROSS_MPS = 0.015  # same threshold as the zero-crossing guard in _on_cmd_vel
+
+    def _sync_spin_start(self, left_target, right_target, now):
+        max_hold = getattr(self, "spin_sync_max_hold", 0.8)
+        if max_hold <= 0.0:
+            return left_target, right_target
+        direction = 1 if right_target > 0.0 else -1
+        state = getattr(self, "_spin_sync", None)
+        if (state is None or state["dir"] != direction
+                or now - state["last"] > self.SPIN_SYNC_GAP_SEC):
+            state = {"dir": direction, "start": now, "last": now, "held": None,
+                     "released": False, "clock": None}
+        state["last"] = now
+        self._spin_sync = state
+        if state["released"]:
+            return left_target, right_target
+        if self.last_encoder_time is None or now - self.last_encoder_time > 0.25:
+            return left_target, right_target  # no fresh feedback: keep the plain spin
+        raw_l, raw_r = self._raw_wheel_mps
+        est_l, est_r = self._est_wheel_mps
+        s_l = 1.0 if left_target > 0.0 else -1.0
+        s_r = 1.0 if right_target > 0.0 else -1.0
+        prog_l = max(raw_l * s_l, est_l * s_l)
+        prog_r = max(raw_r * s_r, est_r * s_r)
+        engage = self.SPIN_SYNC_ENGAGE_MPS
+        if state["held"] is None:
+            if prog_l >= engage and prog_r >= engage:
+                state["released"] = True
+                return left_target, right_target
+            if prog_r >= engage:
+                state["held"] = "right"
+            elif prog_l >= engage:
+                state["held"] = "left"
+            else:
+                return left_target, right_target  # neither turning yet: start both
+            self.spin_sync_holds_total += 1
+        if state["held"] == "right":
+            lagging = prog_l
+            lag_blocked = min(raw_l * s_l, est_l * s_l) < -self.ZERO_CROSS_MPS
+        else:
+            lagging = prog_r
+            lag_blocked = min(raw_r * s_r, est_r * s_r) < -self.ZERO_CROSS_MPS
+        if lagging >= engage:
+            state["released"] = True
+            return left_target, right_target
+        if not lag_blocked and state["clock"] is None:
+            state["clock"] = now
+        if state["clock"] is None:
+            # Still blocked by the zero-crossing guard: this phase alone is <= 1.0 s.
+            expired = now - state["start"] > self.SPIN_SYNC_BLOCKED_MAX_SEC
+        else:
+            expired = (now - state["clock"] > max_hold
+                       or now - state["start"] > max_hold + self.SPIN_SYNC_BLOCKED_MAX_SEC)
+        if expired:
+            state["released"] = True
+            self.spin_sync_timeouts_total += 1
+            return left_target, right_target
+        if state["held"] == "right":
+            return left_target, 0.0
+        return 0.0, right_target
 
     def _on_emergency_stop(self, message):
         if self._shutting_down:
@@ -831,6 +1099,12 @@ class HardwareBridgeNode(Node):
             self.left_target = self.right_target = 0.0
             return
         active = bool(message.data)
+        if not active and self._imu_calibrating(time.monotonic()):
+            self.fault_reason = (
+                "cannot clear emergency stop yet: MPU6050 calibration running; retry in 2 s"
+            )
+            self.get_logger().warning(self.fault_reason)
+            return
         if not active and (self._reader_fault_event.is_set() or not self._encoder_online(time.monotonic())):
             self._fault("cannot clear emergency stop without fresh encoder feedback")
             return
@@ -845,6 +1119,30 @@ class HardwareBridgeNode(Node):
                     "Ignoring ESTOP release while FAULT_ACK is pending"
                 )
                 return
+            ramp_cfg = self._ramp_cfg_status()
+            if ramp_cfg == "rejected":
+                self._fault(
+                    "cannot clear emergency stop: firmware rejected the wheel ramp CFG "
+                    "(flash the current firmware or set firmware_ramp_mps2: 0)"
+                )
+                return
+            if ramp_cfg not in ("off", "accepted"):
+                # No ACK yet for CFG RAMP/RAMP_PROP (lost frame, or release requested before the
+                # reply): arming now could run the legacy ramp. Re-send while ESTOP is still
+                # latched (firmware accepts CFG then) and refuse this release; retry after ACK.
+                self.safety.set_emergency_stop(True)
+                self.fault_reason = (
+                    "cannot clear emergency stop yet: waiting for firmware ACK of CFG "
+                    "RAMP/RAMP_PROP (re-sent); retry in a moment"
+                )
+                self.get_logger().warning(self.fault_reason)
+                self._send_firmware_config()
+                return
+            if self._cfg_state.get("BREAKAWAY") == "pending":
+                # A lost frame would keep the assist of an earlier run on (a service restart does
+                # not reboot the ESP32). Repeat it before the release; it never blocks driving.
+                self.get_logger().warning("no ACK for CFG BREAKAWAY yet: sent again")
+                self._send_breakaway_cfg()
             self._send_stop()
             self.safety.set_emergency_stop(True)
             self._estop_release_pending = True
@@ -876,6 +1174,8 @@ class HardwareBridgeNode(Node):
         if self._shutting_down or self._handle_reader_fault():
             return
         now = time.monotonic()
+        if self._imu_calibrating(now):
+            return  # ESTOP is latched; the ESP32 sends nothing until the calibration ends
         if self.last_encoder_time is not None and not self._encoder_online(now):
             self.last_encoder_time = None
             self.odometry.reset_encoder_reference()
@@ -906,6 +1206,8 @@ class HardwareBridgeNode(Node):
             if self._tel_query is not None and now - self._tel_query_time >= self.tel_query_timeout:
                 self._tel_query = None
                 self.tel_timeout_total += 1
+            if self._maybe_recalibrate_imu(now):
+                return
             if (
                 not timed_out_cmd
                 and self.firmware_fault != "UNKNOWN"
@@ -985,6 +1287,11 @@ class HardwareBridgeNode(Node):
                     self._fault("ESP32 reset detected")
                     if self.reader is None:
                         return
+                    # The reboot dropped every RAM-only CFG (IMU stream, wheel ramp); the
+                    # firmware boots into STARTUP_ESTOP, so it accepts them again now.
+                    self._send_firmware_config()
+                    self._imu_connect_time = time.monotonic()  # new stream: grace period again
+                    self._last_imu_time = None
                     self.odometry.reset_encoder_reference()
                     self.gyro_bias.reset()
                     fault_this_batch = True
@@ -1011,6 +1318,7 @@ class HardwareBridgeNode(Node):
             if update is not None:
                 self._last_wheel_deltas = (update.delta_left, update.delta_right)
                 if update.delta_left != 0 or update.delta_right != 0:
+                    self._last_wheel_motion_time = event.received_ns / 1_000_000_000
                     self.gyro_bias.note_motion(event.received_ns / 1_000_000_000)
                 half_track = 0.5 * self.wheel_separation
                 raw_l = update.linear_velocity - half_track * update.angular_velocity
@@ -1074,7 +1382,14 @@ class HardwareBridgeNode(Node):
             self.tf_broadcaster.sendTransform(transform)
 
     def _publish_imu(self, packet):
+        if packet.ax == packet.ay == packet.az == 0.0:
+            # MPU6050 reset into sleep mode (supply dip): registers read 0. Publishing that would
+            # tell the EKF "not rotating"; treat it as silent so the recovery wakes the sensor.
+            return
         now = time.monotonic()
+        self._last_imu_time = now
+        self._imu_cal_attempts = 0
+        self._imu_cal_next = 0.0
         raw_gz = packet.gz * float(self.imu_yaw_sign)
         wheels_still = (
             self._last_wheel_deltas == (0, 0)
@@ -1115,12 +1430,25 @@ class HardwareBridgeNode(Node):
         encoder_age = now - received if received is not None else math.inf
         connected = self.connection is not None
         encoder_online = self._encoder_online(now)
+        imu_online, imu_age = imu_stream_state(
+            self.enable_imu, connected, getattr(self, "_imu_connect_time", None),
+            getattr(self, "_last_imu_time", None), now,
+        )
+        if imu_online is False and now - getattr(self, "_imu_warned_at", -math.inf) >= 30.0:
+            self._imu_warned_at = now
+            self.get_logger().warning(
+                f"IMU stream silent for {imu_age:.1f} s: EKF runs on wheel odometry only. "
+                "It is recalibrated automatically while the emergency stop is active and the robot "
+                "stands still; if that keeps failing, check the MPU6050 I2C wiring."
+            )
         if self.safety.emergency_stop:
             level, message = DiagnosticStatus.ERROR, "emergency stop active"
         elif not connected:
             level, message = DiagnosticStatus.ERROR, "serial disconnected"
         elif not encoder_online:
             level, message = DiagnosticStatus.WARN, "encoder timeout"
+        elif imu_online is False:
+            level, message = DiagnosticStatus.WARN, "imu stream silent"
         else:
             level, message = DiagnosticStatus.OK, "hardware online"
 
@@ -1150,6 +1478,11 @@ class HardwareBridgeNode(Node):
                 KeyValue(key="right_target_mps", value=f"{self.right_target:.6f}"),
                 KeyValue(key="imu_gz_bias_rad_s", value=f"{self.gyro_bias.bias:.6f}"),
                 KeyValue(key="imu_bias_samples", value=str(self.gyro_bias.sample_count)),
+                KeyValue(key="imu_online", value=(
+                    "unknown" if imu_online is None else str(imu_online).lower())),
+                KeyValue(key="imu_recalibrations_total", value=str(self.imu_recalibrations_total)),
+                KeyValue(key="imu_age_s", value=(
+                    f"{imu_age:.3f}" if imu_age is not None else "none")),
                 KeyValue(
                     key="malformed_packets",
                     value=str(reader.malformed_consecutive if reader else self.malformed_packets),
@@ -1179,6 +1512,17 @@ class HardwareBridgeNode(Node):
                 KeyValue(key="tel_samples_total", value=str(self.tel_samples_total)),
                 KeyValue(key="tel_stale_total", value=str(self.tel_stale_total)),
                 KeyValue(key="tel_timeout_total", value=str(self.tel_timeout_total)),
+                KeyValue(key="firmware_ramp_mps2", value=f"{self.firmware_ramp_mps2:.2f}"),
+                KeyValue(key="firmware_ramp_proportional", value=str(
+                    bool(self.firmware_ramp_proportional)).lower()),
+                KeyValue(key="firmware_ramp_cfg", value=self._ramp_cfg_status()),
+                KeyValue(key="firmware_breakaway_assist", value=str(
+                    bool(self.firmware_breakaway_assist)).lower()),
+                KeyValue(key="firmware_breakaway_hold_pwm", value=str(self.firmware_breakaway_hold_pwm)),
+                KeyValue(key="firmware_breakaway_cfg", value=self._cfg_state.get("BREAKAWAY", "pending")),
+                KeyValue(key="spin_sync_max_hold_sec", value=f"{self.spin_sync_max_hold:.2f}"),
+                KeyValue(key="spin_sync_holds_total", value=str(self.spin_sync_holds_total)),
+                KeyValue(key="spin_sync_timeouts_total", value=str(self.spin_sync_timeouts_total)),
             ],
         )
         diagnostics = DiagnosticArray()
