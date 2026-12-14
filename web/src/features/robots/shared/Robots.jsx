@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Bot } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, Bot } from 'lucide-react';
 
 import {
   cancelNavigation,
@@ -19,10 +19,10 @@ import {
 import { getAgvState } from '../agv/agv';
 import AgvTelemetryPanel, { AgvDiagnosticsPanel } from '../agv/AgvTelemetryPanel';
 import AmrTelemetryPanel from '../amr/AmrTelemetryPanel';
-import FleetCoordinationPanel from './FleetCoordinationPanel';
 import { AgvOverview, RobotOverview } from './RobotOverviewTab';
 import { RobotCamera, RobotDiagnostics, RobotNavigation } from './RobotDetailTabs';
 import { RobotTab } from './RobotSharedPrimitives';
+import { getRobotDisplayName } from './fleetUi';
 import {
   extractRecoverableFault,
   getActiveTask,
@@ -34,6 +34,7 @@ import {
 export default function Robots({
   backendOnline,
   selectedRobotCode,
+  initialTab = null,
   operatorId,
   onNavigate,
   onSelectRobot,
@@ -42,8 +43,9 @@ export default function Robots({
   const [tasks, setTasks] = useState([]);
   const [alerts, setAlerts] = useState([]);
 
-  const [tab, setTab] = useState('overview');
-  const [cameraMounted, setCameraMounted] = useState(false);
+  const [tab, setTab] = useState(initialTab || 'overview');
+  const tabsRef = useRef(null);
+  const [cameraMounted, setCameraMounted] = useState(initialTab === 'camera');
   const [agvState, setAgvState] = useState(null);
   const [agvError, setAgvError] = useState('');
   const [rosState, setRosState] = useState(null);
@@ -129,9 +131,11 @@ export default function Robots({
     : robots[0];
 
   useEffect(() => {
-    setTab('overview');
-    setCameraMounted(false);
-  }, [selectedRobotCode]);
+    const nextTab = initialTab || 'overview';
+    setTab(nextTab);
+    setCameraMounted(nextTab === 'camera');
+    if (tabsRef.current) tabsRef.current.scrollLeft = 0;
+  }, [selectedRobotCode, initialTab]);
 
   useEffect(() => {
     if (tab === 'camera') setCameraMounted(true);
@@ -243,6 +247,7 @@ export default function Robots({
   }
 
   const activeTask = getActiveTask(robot.id, tasks);
+  const sensorsTab = robot.robot_type === 'LINE' ? 'telemetry' : 'sensors';
   const robotAlerts = alerts.filter(
     (alert) => alert.robot_id === robot.id && alert.status !== 'RESOLVED'
   );
@@ -293,7 +298,6 @@ export default function Robots({
     <div className="page-shell">
       <div className="page-heading">
         <div>
-          <span className="page-eyebrow">WRMS / ROBOT</span>
           <h1>Quản lý robot</h1>
           <p>Theo dõi trạng thái vận hành, nhiệm vụ và tình trạng robot.</p>
         </div>
@@ -332,7 +336,7 @@ export default function Robots({
                   </div>
 
                   <div className="robot-list-copy">
-                    <strong>{item.robot_code}</strong>
+                    <strong>{getRobotDisplayName(item)}</strong>
                     <span>{getRobotDescription(item.robot_type)}</span>
                   </div>
 
@@ -348,12 +352,23 @@ export default function Robots({
         <section className="panel robot-detail-page">
           <div className="robot-detail-page-header">
             <div>
-              <span className="page-eyebrow">{robot.robot_type}</span>
-              <h2>{robot.robot_code}</h2>
+              <h2>{getRobotDisplayName(robot)}</h2>
               <p>{getRobotDescription(robot.robot_type)}</p>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div className="robot-detail-header-actions">
+              {onNavigate && (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  title="Mở trang Điều phối 2 Robot (bản đồ + điều khiển cả 2 xe)"
+                  onClick={() => onNavigate('fleet')}
+                >
+                  <ArrowLeftRight size={14} aria-hidden="true" />
+                  Điều phối 2 xe
+                </button>
+              )}
+
               {robot.robot_type === 'AMR' && amrLiveOnline && (
                 amrEstopActive || detectedRecoverableFault ? (
                   <button
@@ -397,7 +412,7 @@ export default function Robots({
             </div>
           </div>
 
-          <div className="robot-detail-tabs">
+          <div ref={tabsRef} className="robot-detail-tabs">
             <RobotTab active={tab === 'overview'} onClick={() => setTab('overview')} label="Tổng quan" />
 
             {robot.robot_type === 'AMR' && (
@@ -408,17 +423,15 @@ export default function Robots({
               />
             )}
 
-            {robot.robot_type === 'LINE' && (
-              <RobotTab active={tab === 'telemetry'} onClick={() => setTab('telemetry')} label="Telemetry" />
-            )}
+            {/* same "Cảm biến" tab; LINE keeps its older 'telemetry' id so existing ?tab= links work */}
+            <RobotTab active={tab === sensorsTab} onClick={() => setTab(sensorsTab)} label="Cảm biến" />
 
-            {robot.robot_type === 'AMR' && (
-              <RobotTab active={tab === 'sensors'} onClick={() => setTab('sensors')} label="Cảm biến" />
-            )}
-
-            <RobotTab active={tab === 'camera'} onClick={() => setTab('camera')} label="Camera" />
+            <RobotTab
+              active={tab === 'camera'}
+              onClick={() => setTab('camera')}
+              label={robot.robot_type === 'AMR' ? 'Camera AI' : 'Camera'}
+            />
             <RobotTab active={tab === 'diagnostics'} onClick={() => setTab('diagnostics')} label="Chẩn đoán" />
-            <RobotTab active={tab === 'fleet'} onClick={() => setTab('fleet')} label="Điều phối 2 Robot" />
           </div>
 
           {tab === 'overview' && (
@@ -453,11 +466,11 @@ export default function Robots({
           {robot.robot_type === 'AMR' ? (
             cameraMounted && (
               <div style={tab === 'camera' ? undefined : { display: 'none' }} aria-hidden={tab !== 'camera'}>
-                <RobotCamera key={robot.id} robot={robot} />
+                <RobotCamera key={robot.id} robot={robot} live={amrLive} />
               </div>
             )
           ) : (
-            tab === 'camera' && <RobotCamera robot={robot} />
+            tab === 'camera' && <RobotCamera robot={robot} live={null} />
           )}
 
           {tab === 'diagnostics' && (
@@ -477,8 +490,6 @@ export default function Robots({
               />
             )
           )}
-
-          {tab === 'fleet' && <FleetCoordinationPanel />}
         </section>
       </div>
     </div>

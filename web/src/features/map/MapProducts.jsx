@@ -29,6 +29,8 @@ import WarehouseMap from './WarehouseMap';
 import PageHeader from '../../shared/ui/PageHeader';
 
 
+const CORE_ARENA_CODES = new Set(['HOME', 'PICKUP', 'DE_DO_1', 'DE_DO_2', 'DE_DO_3']);
+
 // view="map": the warehouse map and its editor. view="catalog": locations, products, rack stock.
 export default function MapProducts({ view = 'map' }) {
   const [tab, setTab] = useState(view === 'map' ? 'map' : 'inventory');
@@ -72,9 +74,9 @@ export default function MapProducts({ view = 'map' }) {
   useEffect(() => {
     loadData();
     return subscribeRealtime((message) => {
-      if (message?.type === 'INVENTORY_UPDATED' && message.data) {
+      if (message?.type === 'INVENTORY_UPDATED' && Array.isArray(message.data?.racks)) {
         setInventory(message.data);
-      } else if (message?.type === 'TASK_UPDATED' && message.data?.status === 'COMPLETED') {
+      } else if (message?.type === 'INVENTORY_UPDATED' || (message?.type === 'TASK_UPDATED' && message.data?.status === 'COMPLETED')) {
         getInventory().then(setInventory).catch(() => {});
       }
     });
@@ -390,6 +392,12 @@ function LocationsTable({
                     <button
                       className="icon-action"
                       type="button"
+                      disabled={CORE_ARENA_CODES.has(location.code)}
+                      title={
+                        CORE_ARENA_CODES.has(location.code)
+                          ? 'Trạm sa bàn cốt lõi — không thể xóa'
+                          : `Xóa ${location.name}`
+                      }
                       onClick={() => onDelete(location)}
                       aria-label={`Xóa ${location.name}`}
                     >

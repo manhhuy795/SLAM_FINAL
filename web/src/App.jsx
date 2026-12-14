@@ -9,6 +9,7 @@ import Sidebar, { PAGE_IDS } from "./shared/ui/Sidebar";
 import PageHeader from "./shared/ui/PageHeader";
 import NavigationPanel from "./features/robots/amr/NavigationPanel";
 import RobotStatus from "./features/robots/shared/RobotStatus";
+import FleetPage from "./features/robots/shared/FleetPage";
 import ActiveTasks from "./features/dashboard/ActiveTasks";
 import WarehouseMap from "./features/map/WarehouseMap";
 import DashboardSidePanel from "./features/dashboard/DashboardSidePanel";
@@ -33,20 +34,21 @@ import {
   subscribeRealtime,
   subscribeRealtimeStatus,
 } from "./services/realtime";
+import { TERMINAL_TASK_STATUSES } from "./shared/taskStatus";
 
 
-const TERMINAL_TASK_STATUSES = new Set([
-  "COMPLETED",
-  "FAILED",
-  "CANCELLED",
-]);
 const PAGES = new Set(PAGE_IDS);
 
 function readNavigation() {
   const params = new URLSearchParams(window.location.search);
-  const page = params.get('page') || (params.has('robot') ? 'robots' : 'dashboard');
-  return { page: PAGES.has(page) ? page : 'dashboard',
-    robotCode: page === 'robots' ? params.get('robot') : null };
+  let page = params.get('page') || (params.has('robot') ? 'robots' : 'dashboard');
+  // Old links opened fleet coordination as a robot sub-tab; it is a page of its own now.
+  if (page === 'robots' && params.get('tab') === 'fleet') page = 'fleet';
+  return {
+    page: PAGES.has(page) ? page : 'dashboard',
+    robotCode: page === 'robots' ? params.get('robot') : null,
+    robotTab: page === 'robots' ? params.get('tab') : null,
+  };
 }
 
 
@@ -223,14 +225,20 @@ export default function App() {
     return () => window.removeEventListener('popstate', restore);
   }, []);
 
-  const handleNavigate = (page, robotCode = null) => {
+  const handleNavigate = (page, robotCode = null, robotTab = null) => {
     if (!window.dispatchEvent(new Event("planning:before-leave", { cancelable: true }))) return;
     const url = new URL(window.location.href);
     url.searchParams.set('page', page);
     if (page === 'robots' && robotCode) url.searchParams.set('robot', robotCode);
     else url.searchParams.delete('robot');
+    if (page === 'robots' && robotTab) url.searchParams.set('tab', robotTab);
+    else url.searchParams.delete('tab');
     if (url.href !== window.location.href) window.history.pushState(null, '', url);
-    setNavigation({ page, robotCode: page === 'robots' ? robotCode : null });
+    setNavigation({
+      page,
+      robotCode: page === 'robots' ? robotCode : null,
+      robotTab: page === 'robots' ? robotTab : null,
+    });
     setSidebarOpen(false);
   };
 
@@ -278,9 +286,17 @@ export default function App() {
         {activePage === "dashboard" && (
           <main className="dashboard-grid">
             <section className="dashboard-main-column" aria-label="Robot và bản đồ">
-              <RobotStatus onRobotDetails={(code) => handleNavigate('robots', code)} />
+              <RobotStatus
+                onRobotDetails={(code) => handleNavigate('robots', code)}
+                onOpenFleet={() => handleNavigate('fleet')}
+                onOpenCamera={(code) => handleNavigate('robots', code, 'camera')}
+              />
               <WarehouseMap />
-              <ActiveTasks operatorId={operator?.id ?? null} />
+              <ActiveTasks
+                operatorId={operator?.id ?? null}
+                amrLiveOnline={amrLiveOnline}
+                onOpenCamera={(robotCode) => handleNavigate('robots', robotCode || 'AMR-01', 'camera')}
+              />
             </section>
 
             <section className="dashboard-side-column" aria-label="Cảnh báo và nhật ký">
@@ -294,7 +310,11 @@ export default function App() {
 
         {activePage === "tasks" && (
           <main className="page-content">
-            <Tasks operatorId={operator?.id ?? null} />
+            <Tasks
+              operatorId={operator?.id ?? null}
+              amrLiveOnline={amrLiveOnline}
+              onOpenCamera={(robotCode) => handleNavigate('robots', robotCode || 'AMR-01', 'camera')}
+            />
           </main>
         )}
 
@@ -312,9 +332,20 @@ export default function App() {
 
         {activePage === "robots" && (
           <main className="page-content">
-            <Robots backendOnline={backendOnline} selectedRobotCode={navigation.robotCode}
-              operatorId={operator?.id ?? null} onNavigate={handleNavigate}
-              onSelectRobot={(code) => handleNavigate('robots', code)} />
+            <Robots
+              backendOnline={backendOnline}
+              selectedRobotCode={navigation.robotCode}
+              initialTab={navigation.robotTab}
+              operatorId={operator?.id ?? null}
+              onNavigate={handleNavigate}
+              onSelectRobot={(code) => handleNavigate('robots', code)}
+            />
+          </main>
+        )}
+
+        {activePage === "fleet" && (
+          <main className="page-content">
+            <FleetPage />
           </main>
         )}
 
@@ -343,7 +374,7 @@ export default function App() {
 
         {activePage === "ai-testing" && (
           <main className="page-content">
-            <AiRecognition />
+            <AiRecognition amrLiveOnline={amrLiveOnline} />
           </main>
         )}
 

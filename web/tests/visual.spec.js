@@ -74,6 +74,10 @@ async function mockBackend(page, mode) {
       '/ros/navigation/path': { frame_id: 'map', poses: [{ x: 0.5, y: 0.5 }, { x: 2, y: 1.5 }] },
       '/ros/map-session': { enabled: false, state: 'OFFLINE', map_id: null, map_hash: null },
       '/maps': [map],
+      '/ros/real-maps': { active_map_name: null, maps: [] },
+      '/fleet/state': { amr: { robot_id: 'AMR-01', connected: false }, agv: { robot_id: 'AGV_Ver2', connected: false },
+        peer_distance_m: null, yielding_for_agv: false, queued_amr_command: null, pending_agv_command: null,
+        station_locks: {}, alert_level: 'ok', alert_message: '', thresholds: {} },
       '/maps/selected': mode === 'saved' ? map : null,
       '/maps/qa-map/planning': { map_id: 'qa-map', revision: 1, objects: [] },
       '/agv/LINE-01/state': { robot_code: 'LINE-01', connected: true, commands_enabled: false,
@@ -166,7 +170,8 @@ for (const size of sizes) {
       await expect(page.locator('.agv-camera-preview')).toHaveCount(0);
       await expect(page.getByLabel('Trạng thái ROS')).toBeVisible();
       await expect(page.locator('.warehouse-map-schematic svg')).toBeVisible();
-      await expect(page.locator('.warehouse-map-schematic [fill="url(#hazard-pattern)"]')).toBeVisible();
+      await expect(page.locator('.warehouse-map-schematic [fill="url(#hazard-pattern)"]')).toHaveCount(0);
+      await expect(page.locator('.dashboard-grid .map-legend')).not.toContainText('Khu vực hạn chế');
       await expect(page.locator('.warehouse-map-schematic').getByText('AMR-01')).toBeVisible();
       await expect(page.locator('.warehouse-map-schematic svg').getByText('LINE-01')).toHaveCount(0);
       await expect(page.locator('.warehouse-map-schematic').getByText('LINE-01: POSITION_UNKNOWN / UNCALIBRATED')).toBeVisible();
@@ -236,16 +241,22 @@ test('sidebar reaches every page at desktop and mobile', async ({ browser }) => 
     await screenshot(page, `${size.width}x${size.height}-map-page`);
     await checkPage(page, network);
     await openNav(page, 5);
+    await expect(page.getByRole('heading', { name: 'Điều phối 2 Robot' })).toBeVisible();
+    await expect(page.locator('.fleet-layout .warehouse-map-schematic')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'E-STOP toàn đội' })).toBeDisabled();
+    await screenshot(page, `${size.width}x${size.height}-fleet`);
+    await checkPage(page, network);
+    await openNav(page, 6);
     await expect(page.getByRole('heading', { name: 'Điều hướng & kiểm thử' })).toBeVisible();
     await screenshot(page, `${size.width}x${size.height}-navigation`);
     await checkPage(page, network);
-    await openNav(page, 6);
+    await openNav(page, 7);
     await expect(page.getByRole('heading', { name: 'Nhận diện hàng hóa' })).toBeVisible();
     await checkPage(page, network);
-    await openNav(page, 7);
+    await openNav(page, 8);
     await expect(page.getByRole('heading', { name: 'Quản lý cảnh báo' })).toBeVisible();
     await checkPage(page, network);
-    await openNav(page, 8);
+    await openNav(page, 9);
     await expect(page.getByRole('heading', { name: 'Lịch sử vận hành' })).toBeVisible();
     await screenshot(page, `${size.width}x${size.height}-history`);
     await checkPage(page, network);
@@ -272,7 +283,7 @@ test('LINE camera preview stops when leaving its existing Robot tab', async ({ p
   await expect(page.locator('.robot-detail-page .agv-camera-preview')).toBeVisible();
   await page.getByRole('button', { name: 'Mở camera USB' }).click();
   await expect(page.locator('.robot-detail-page video')).toBeVisible();
-  await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  await page.getByRole('button', { name: 'Cảm biến', exact: true }).click();
   expect(await page.evaluate(() => window.qaCameraTrack.readyState)).toBe('ended');
   await checkPage(page, network);
 });
@@ -285,7 +296,7 @@ test('stale LINE telemetry is not shown as a live measurement', async ({ page })
   } }));
   await page.goto('/');
   await page.locator('.robot-card--green').getByRole('button', { name: 'Xem chi tiết robot' }).click();
-  await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  await page.getByRole('button', { name: 'Cảm biến', exact: true }).click();
   const telemetry = page.getByLabel('AGV telemetry');
   await expect(telemetry).toContainText('OFFLINE');
   await expect(telemetry).not.toContainText('999');
@@ -295,12 +306,11 @@ test('stale LINE telemetry is not shown as a live measurement', async ({ page })
 test('LINE details separate real telemetry from unavailable sensors and test tools', async ({ page }) => {
   const network = await mockBackend(page, 'fallback');
   await page.goto('/?page=robots&robot=LINE-01');
-  await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  await page.getByRole('button', { name: 'Cảm biến', exact: true }).click();
   const telemetry = page.getByLabel('AGV telemetry');
   await expect(telemetry).toContainText('Encoder trái');
   await expect(telemetry).toContainText('10 ticks');
-  await expect(telemetry).toContainText('RPM trái / phải');
-  await expect(telemetry).toContainText('firmware chưa gửi RPM');
+  await expect(telemetry).toContainText('PWM trái / phải');
   await expect(telemetry).toContainText('Odometry là tọa độ local');
   await page.getByRole('button', { name: 'Chẩn đoán' }).click();
   await expect(page.getByRole('img', { name: /Sơ đồ thử nghiệm AGV/ })).toBeVisible();
@@ -309,34 +319,31 @@ test('LINE details separate real telemetry from unavailable sensors and test too
   await checkPage(page, network);
 });
 
-test('AMR telemetry separates hardware, simulation and stale measurements', async ({ page }) => {
+test('AMR telemetry shows hardware readings and hides stale measurements', async ({ page }) => {
   const network = await mockBackend(page, 'fallback');
   await page.goto('/?page=robots&robot=AMR-01');
-  await page.getByRole('button', { name: 'Cảm biến' }).click();
+  await page.getByRole('button', { name: 'Cảm biến', exact: true }).click();
   const telemetry = page.getByLabel('AMR telemetry');
-  await expect(telemetry).toContainText('HARDWARE');
-  await expect(telemetry).toContainText('10 ticks');
-  await expect(telemetry).toContainText('E-STOP');
-  await expect(telemetry).toContainText('ACTIVE');
-  await expect(telemetry).toContainText('UNCALIBRATED');
-  await telemetry.getByLabel('Source').selectOption('SIMULATION');
-  await expect(telemetry).toContainText('3.00 m');
-  await expect(telemetry).not.toContainText('10 ticks');
+  await expect(telemetry).toContainText('ONLINE');
+  await expect(telemetry).toContainText('10 xung');
+  await expect(telemetry).toContainText('Khóa E-STOP');
+  await expect(telemetry).toContainText('Đang khóa');
+  await expect(telemetry).toContainText('QA fault');
   await page.route(/\/api\/ros\/hardware-telemetry\/1\?source=HARDWARE/, route => route.fulfill({ json: {
     robot_id: 1, source: 'HARDWARE', state: 'STALE', diagnostics_state: 'STALE',
     odometry_state: 'STALE', diagnostics: { serial_connected: true, emergency_stop: false,
       left_encoder_count: 999 }, odometry: { x: 999, y: 999 }, last_update: 100,
   } }));
-  await telemetry.getByLabel('Source').selectOption('HARDWARE');
   await expect(telemetry).toContainText('STALE');
   await expect(telemetry).not.toContainText('999');
-  await expect(telemetry).toContainText('UNKNOWN');
+  await expect(telemetry).toContainText('Không rõ');
   await checkPage(page, network);
 });
 
 test('LINE mission configuration stays in Robot Management and preview is read-only', async ({ page }) => {
   const network = await mockBackend(page, 'fallback');
   await page.goto('/?page=robots&robot=LINE-01');
+  await page.locator('.agv-advanced > summary').click();
   const config = page.getByLabel('AGV mission configuration');
   await expect(config).toBeVisible();
   await expect(config).toContainText('Cấu hình hành trình');
@@ -355,7 +362,7 @@ test('dashboard robot links, history and invalid direct link', async ({ page }) 
   await page.locator('.robot-card--green').getByRole('button', { name: 'Xem chi tiết robot' }).click();
   await expect(page).toHaveURL(/page=robots&robot=LINE-01/);
   await expect(page.locator('.sidebar-link--active')).toContainText('Đội robot');
-  await expect(page.locator('.robot-detail-page h2')).toHaveText('LINE-01');
+  await expect(page.locator('.robot-detail-page h2')).toHaveText('LINE-01 (AGV_Ver2)');
   await page.goBack();
   await expect(page.locator('.dashboard-grid')).toBeVisible();
   await page.locator('.robot-card--orange').getByRole('button', { name: 'Xem chi tiết robot' }).click();
@@ -364,7 +371,7 @@ test('dashboard robot links, history and invalid direct link', async ({ page }) 
   await page.goForward();
   await expect(page.locator('.robot-detail-page h2')).toHaveText('AMR-01');
   await page.goto('/?page=robots&robot=LINE-01');
-  await expect(page.locator('.robot-detail-page h2')).toHaveText('LINE-01');
+  await expect(page.locator('.robot-detail-page h2')).toHaveText('LINE-01 (AGV_Ver2)');
   await page.goto('/?page=robots&robot=NO-SUCH-ROBOT');
   await expect(page.locator('.page-shell')).toContainText('không tồn tại');
   await checkPage(page, network);

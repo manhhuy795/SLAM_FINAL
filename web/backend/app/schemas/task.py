@@ -33,6 +33,7 @@ VerificationStatus = Literal[
 class TaskCreate(BaseModel):
     product_id: int
     dropoff_location_id: int
+    pickup_location_id: int | None = None
     robot_id: int | None = None
     retry_of_task_id: int | None = None
 

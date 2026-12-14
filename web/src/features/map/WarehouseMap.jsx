@@ -26,9 +26,11 @@ import SavedMapNavigation from '../robots/amr/SavedMapNavigation';
 import { mapView } from './savedMap';
 import { getVisibleSlamStatus, imuAlert, receiveRosStatus } from '../robots/amr/rosStatus';
 import FallbackWarehouseMap from './layers/FallbackWarehouseMap';
+import { computeFallbackBounds } from './layers/fallbackCoordinates';
 import useRealMaps from './useRealMaps';
 import { isArenaMap } from './realMapStations';
 import { RealMapDraftPanel, RealMapModeToggle, useRealMapInteraction } from './RealMapInteraction';
+import AgvAlignmentPanel, { agvAlignmentKey } from './AgvAlignmentPanel';
 
 
 export default function WarehouseMap({ referencePath = null } = {}) {
@@ -272,7 +274,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
 
   useEffect(()=>{
     if(!savedMap?.map_hash){setAgvAlignment(null);return;}
-    try {setAgvAlignment(JSON.parse(window.localStorage.getItem('wrms-agv-align-'+savedMap.map_hash)||'null'));}
+    try {setAgvAlignment(JSON.parse(window.localStorage.getItem(agvAlignmentKey(savedMap.map_hash))||'null'));}
     catch {setAgvAlignment(null);}
   },[savedMap?.map_hash]);
 
@@ -308,6 +310,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
   const mapStations = realMaps.activeMapName
     ? realMaps.stations.filter((station) => !(arenaVisible && station.builtin))
     : null;
+  // The schematic only draws its restricted zone on the large warehouse layout, not on the compact arena.
+  const fallbackBounds = view.map ? null : computeFallbackBounds(locations, robots);
+  const showRestrictedLegend = !fallbackBounds || !fallbackBounds.isCompactArena;
   const mapTitle = mapMode === 'saved' ? 'Bản đồ đã lưu' : slamMap
     ? 'Bản đồ SLAM trực tiếp'
     : 'Sơ đồ kho thử nghiệm';
@@ -322,7 +327,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           <h2>{mapTitle}</h2>
 
           <span className="section-meta">
-            {view.map ? `${(view.map.width * view.map.resolution).toFixed(2)} × ${(view.map.height * view.map.resolution).toFixed(2)} m` : '12.0 × 8.0 m'}
+            {view.map
+              ? `${(view.map.width * view.map.resolution).toFixed(2)} × ${(view.map.height * view.map.resolution).toFixed(2)} m`
+              : `${(fallbackBounds.maxX - fallbackBounds.minX).toFixed(1)} × ${(fallbackBounds.maxY - fallbackBounds.minY).toFixed(1)} m`}
           </span>
         </div>
 
@@ -330,12 +337,12 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         <div className="map-legend">
           <Legend
             tone="orange"
-            label="AMR"
+            label="AMR-01"
           />
 
           <Legend
             tone="green"
-            label="AGV theo vạch"
+            label="LINE-01 (AGV_Ver2)"
           />
 
           <Legend
@@ -343,10 +350,12 @@ export default function WarehouseMap({ referencePath = null } = {}) {
             label="Vị trí / Kệ"
           />
 
-          <Legend
-            tone="amber"
-            label="Khu vực hạn chế"
-          />
+          {showRestrictedLegend && (
+            <Legend
+              tone="amber"
+              label="Khu vực hạn chế"
+            />
+          )}
         </div>
       </div>
 
@@ -355,19 +364,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         <SavedMapControls onBusyChange={setMapSourceBusy} locked={editingMap} mode={mapMode} onModeChange={setMapMode} map={savedMap} onMapChange={setSavedMap} />
       )}
       {showAdvancedMapTools && mapMode === "saved" && view.map && <SavedMapNavigation key={"nav-"+view.map.id} map={view.map} navigation={navigationStatus} onSession={setMapSession} disabled={editingMap || mapSourceBusy} />}
-      <SlamStatusStrip status={visibleSlamStatus} />
-      <div className="map-toolbar">
-        {mapMode === 'live' && view.map ? (
-          <ul className="map-key" aria-label="Chú thích lớp bản đồ">
-            {Array.isArray(referencePath) && referencePath.length > 1 && (
-              <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
-            )}
-            <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
-            {arenaVisible && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
-            {realMaps.activeMapName && <li>Map <strong>{realMaps.activeMapName}</strong> · {realMaps.stations.length} trạm · {(realMaps.slamMode || '—').toUpperCase()}</li>}
-            {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
-          </ul>
-        ) : <span />}
+      <div className="map-status-row">
+        <SlamStatusStrip status={visibleSlamStatus} />
         <div className="map-toolbar-actions">
           {mapMode === 'live' && view.map && (
             <>
@@ -393,9 +391,20 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           )}
         </div>
       </div>
+      {mapMode === 'live' && view.map && (
+        <ul className="map-key" aria-label="Chú thích lớp bản đồ">
+          {Array.isArray(referencePath) && referencePath.length > 1 && (
+            <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
+          )}
+          <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
+          {arenaVisible && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
+          {realMaps.activeMapName && <li>Map <strong>{realMaps.activeMapName}</strong> · {realMaps.stations.length} trạm · {(realMaps.slamMode || '—').toUpperCase()}</li>}
+          {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
+        </ul>
+      )}
       {realMapTools && (
         <div className="map-toolbar real-map-toolbar">
-          <span style={{ fontSize: 12 }}>Tương tác bản đồ:</span>
+          <span className="map-toolbar-label">Tương tác bản đồ:</span>
           <RealMapModeToggle mode={mapInteraction.mode} onChange={mapInteraction.setMode} disabled={!realMaps.activeMapName} />
         </div>
       )}
@@ -404,25 +413,9 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           activeMapName={realMaps.activeMapName} slamMode={realMaps.slamMode} onDone={realMaps.refresh}
           lastCommand={realMaps.lastCommand} />
       )}
-      {mapMode==='saved' && savedMap && <div style={{padding:10,background:'var(--surface)',color:'var(--text-primary)',border:'1px solid var(--border)',borderRadius:8,marginBottom:10}}>
-        <strong>Hai robot · Một bản đồ WRMS</strong>
-        <p style={{fontSize:12,margin:'5px 0'}}>Căn chỉnh ba mốc AGV A, B, D bằng tọa độ mét của bản đồ đang chọn. Chỉ dùng sau khi đo thực tế; không tự kéo giãn 1.54 × 1.51 m.</p>
-        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-          {['a','b','d'].map(anchor=><label key={anchor} style={{fontSize:12}}>Mốc {anchor.toUpperCase()}:
-            {['x','y'].map(axis=><input key={axis} aria-label={anchor.toUpperCase()+' '+axis} type="number" step="0.01" placeholder={axis}
-              value={agvAlignment?.[anchor]?.[axis] ?? ''}
-              onChange={event=>{
-                const number=event.target.value===''?null:Number(event.target.value);
-                const next={...(agvAlignment||{}),map_hash:savedMap.map_hash,map_id:savedMap.id,
-                  [anchor]:{...(agvAlignment?.[anchor]||{}),[axis]:number}};
-                setAgvAlignment(next);
-                window.localStorage.setItem('wrms-agv-align-'+savedMap.map_hash,JSON.stringify(next));
-              }} style={{width:75,marginLeft:4}}/>)}
-          </label>)}
-        </div>
-        <p style={{fontSize:12,marginTop:5}}>{agvSharedPose?'AGV đã căn chỉnh: hiển thị vị trí thật trên bản đồ chung':
-          'AGV chưa có phép căn chỉnh hợp lệ; không hiển thị vị trí sai lên bản đồ.'}</p>
-      </div>}
+      {mapMode === 'saved' && savedMap && (
+        <AgvAlignmentPanel map={savedMap} alignment={agvAlignment} onChange={setAgvAlignment} aligned={Boolean(agvSharedPose)} />
+      )}
 
 
       {error && (

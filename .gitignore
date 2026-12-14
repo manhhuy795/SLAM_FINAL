@@ -27,8 +27,9 @@ firmware/.pio/
 firmware/include/wifi_secrets.h
 firmware/.vscode/
 
-# Flight telemetry logs (large .jsonl files)
+# Flight telemetry & benchmark logs (large local artifacts)
 logs/*.jsonl
+logs/benchmarks/
 
 # Claude Code config stays local, not in the repo
 .claude/

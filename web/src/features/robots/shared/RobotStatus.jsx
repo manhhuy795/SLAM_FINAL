@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ArrowLeftRight, ScanSearch } from 'lucide-react';
 
 import {
   getNavigationStatus,
@@ -12,16 +13,14 @@ import {
   subscribeRealtimeStatus,
 } from '../../../services/realtime';
 import { getAgvState } from '../agv/agv';
+import { getRobotDisplayName } from './fleetUi';
+import { getRobotDescription } from './robotFormatters';
+import { TERMINAL_TASK_STATUSES } from '../../../shared/taskStatus';
 
 
-const TERMINAL_TASK_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
 
 
-export default function RobotStatus({ onRobotDetails }) {
+export default function RobotStatus({ onRobotDetails, onOpenFleet = null, onOpenCamera = null }) {
   const [robots, setRobots] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [agvConnections, setAgvConnections] = useState({});
@@ -263,6 +262,21 @@ export default function RobotStatus({ onRobotDetails }) {
                 </span>
               </div>
 
+            </div>
+
+            <div className="robot-card-actions">
+              {robot.robot_type === 'AMR' && onOpenCamera && (
+                <button type="button" className="robot-card-action" onClick={() => onOpenCamera(robot.robot_code)}>
+                  <ScanSearch size={14} aria-hidden="true" />
+                  Camera AI
+                </button>
+              )}
+              {onOpenFleet && (
+                <button type="button" className="robot-card-action" onClick={onOpenFleet}>
+                  <ArrowLeftRight size={14} aria-hidden="true" />
+                  Điều phối 2 xe
+                </button>
+              )}
               <button type="button" className="text-link" onClick={() => onRobotDetails(robot.robot_code)}>
                 Xem chi tiết robot
               </button>
@@ -306,11 +320,9 @@ function buildRobotViewModel(
 
 
   return {
-    id: robot.robot_code,
+    id: getRobotDisplayName(robot),
 
-    type: getRobotTypeLabel(
-      robot.robot_type
-    ),
+    type: getRobotDescription(robot.robot_type),
 
     accent:
       robot.robot_type === 'LINE'
@@ -340,22 +352,6 @@ function buildRobotViewModel(
         ? `Nav2 (${navStatus.state})`
         : 'Không có'),
   };
-}
-
-
-function getRobotTypeLabel(
-  robotType
-) {
-  const labels = {
-    AMR: 'Robot di động tự hành',
-
-    LINE:
-      'AGV chạy theo vạch quang học',
-  };
-
-  return labels[robotType] ??
-    robotType ??
-    'Không xác định';
 }
 
 

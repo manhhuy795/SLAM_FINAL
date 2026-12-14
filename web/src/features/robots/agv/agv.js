@@ -21,5 +21,4 @@ export const previewAgvMission = (robotCode, cargoClass, returnStation) =>
   request(`/mission-preview?${new URLSearchParams({ cargo_class: cargoClass, return_station: returnStation })}`, robotCode);
 export const sendAgvCommand = (action, mission_id, robotCode = "LINE-01") =>
   request("/command", robotCode, {method: "POST", body: JSON.stringify({action, ...(mission_id ? {mission_id} : {})})});
-export const getAgvLogs = (robotCode = "LINE-01") => request("/logs", robotCode);
 export const exportAgvLogs = (robotCode = "LINE-01") => window.open(agvUrl("/export_csv", robotCode), "_blank", "noopener,noreferrer");

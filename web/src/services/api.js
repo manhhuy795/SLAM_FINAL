@@ -45,17 +45,6 @@ export function getRobots() {
   return request("/robots");
 }
 
-export function getRobot(robotId) {
-  return request(`/robots/${robotId}`);
-}
-
-export function updateRobotStatus(robotId, data) {
-  return request(`/robots/${robotId}/status`, {
-    method: "PATCH",
-    body: JSON.stringify(data),
-  });
-}
-
 export function requestSafeStop() {
   return request("/robots/safe-stop", {
     method: "POST",
@@ -135,10 +124,6 @@ export function updateAgvClassRackPolicy(data, token) {
     headers: { "X-WRMS-Policy-Token": token },
     body: JSON.stringify(data),
   });
-}
-
-export function getTask(taskId) {
-  return request(`/tasks/${taskId}`);
 }
 
 export function createTask(data) {
@@ -322,7 +307,6 @@ export function getNavBenchmarkCsvUrl(runId) {
 // Saved maps are server files, independent of the live ROS snapshot.
 export const getSavedMaps = () => request("/maps");
 export const getSelectedMap = () => request("/maps/selected");
-export const getSavedMap = (id) => request(`/maps/${id}`);
 export const selectSavedMap = (id) => request(`/maps/${id}/select`, { method: "POST" });
 export const deleteSavedMap = (id) => request(`/maps/${id}`, { method: "DELETE" });
 export const uploadSavedMap = (form) => request("/maps", { method: "POST", body: form });
@@ -338,14 +322,8 @@ export const applyNavMap = (data) => request("/ros/map-session/apply", {
 });
 
 // ======================
-// AI VISION TESTING (YOLO V4-D)
+// CV CARGO RECOGNITION
 // ======================
-export const getVisionModels = () => request("/vision/models");
-export const testVisionInference = (formData) => request("/vision/test-inference", {
-  method: "POST",
-  body: formData,
-});
-
 export const predictCargoClass = (formData) => request("/cv/predict", {
   method: "POST",
   body: formData,
@@ -362,7 +340,6 @@ export const dispatchBatchFromCv = (data) => request("/cv/dispatch-batch", {
   method: "POST",
   body: JSON.stringify(data),
 });
-export const getCvRackMapping = () => request("/cv/rack-mapping");
 export const getAmrCameraConfig = () => request("/cv/amr-camera/config");
 export const captureAndPredictAmrCamera = (data) => request("/cv/amr-camera/capture-predict", {
   method: "POST",
@@ -371,6 +348,26 @@ export const captureAndPredictAmrCamera = (data) => request("/cv/amr-camera/capt
 export const verifyTaskUnload = (taskId, formData) => request(`/cv/tasks/${taskId}/verify-unload`, {
   method: "POST",
   body: formData,
+});
+export const getTaskUnloadContext = (taskId) => request(`/cv/tasks/${taskId}/unload-context`);
+export const overrideTaskUnload = (taskId, data) => request(`/cv/tasks/${taskId}/override-unload`, {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+export const cancelCvBatchTask = (taskId) => request(`/cv/tasks/${taskId}/cancel-batch`, {
+  method: "POST",
+});
+export const dispatchPickupOrder = (data) => request("/cv/tasks/dispatch-pickup", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+export const verifyTaskPickup = (taskId, formData) => request(`/cv/tasks/${taskId}/verify-pickup`, {
+  method: "POST",
+  body: formData,
+});
+export const overrideTaskPickup = (taskId, data) => request(`/cv/tasks/${taskId}/override-pickup`, {
+  method: "POST",
+  body: JSON.stringify(data),
 });
 
 // ======================
@@ -384,11 +381,6 @@ export const adjustInventory = (locationId, data) => request(`/inventory/${locat
   method: "PATCH",
   body: JSON.stringify(data),
 });
-export const getVisionTestHistory = () => request("/vision/test-history");
-export const clearVisionTestHistory = () => request("/vision/test-history/clear", {
-  method: "POST",
-});
-export const getVisionSampleImages = () => request("/vision/sample-images");
 
 // ======================
 // MULTI-ROBOT FLEET COORDINATION (AMR-01 <-> AGV_Ver2)
@@ -426,10 +418,6 @@ export const createMapStation = (mapName, station) => request(realMapPath(mapNam
   method: "POST",
   body: JSON.stringify(station),
 });
-export const updateMapStation = (mapName, stationId, station) => request(
-  `${realMapPath(mapName)}/${encodeURIComponent(stationId)}`,
-  { method: "PUT", body: JSON.stringify(station) },
-);
 export const deleteMapStation = (mapName, stationId) => request(
   `${realMapPath(mapName)}/${encodeURIComponent(stationId)}`,
   { method: "DELETE" },

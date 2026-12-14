@@ -1,8 +1,11 @@
 import base64
 import http.client
+import json
 import os
 import time
+from collections import Counter
 from threading import Lock
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request as UrlRequest, build_opener
@@ -15,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.routes.tasks import build_task_response, publish_executor_updates, task_query
 from app.db.deps import get_db
+from app.models.event_log import EventLog
 from app.models.location import Location
 from app.models.product import Product
 from app.models.robot import Robot
@@ -24,6 +28,7 @@ from app.services.event_logger import add_event
 from app.services.inventory import (
     CV_CLASS_RACK_MAP,
     RACK_CODE_TO_CV_CLASS,
+    build_inventory_snapshot,
     serialize_rack_inventory,
     sync_arena_stations_and_products,
 )
@@ -43,9 +48,27 @@ PRODUCT_CODE_TO_CV_CLASS = {
     meta["product_code"]: cls_name for cls_name, meta in CV_CLASS_RACK_MAP.items()
 }
 
+CV_CLASS_VI_NAME = {
+    "cylinder": "Hình trụ",
+    "rectangular_box": "Hộp chữ nhật",
+    "triangular_prism": "Lăng trụ tam giác",
+}
+
+
+def _vi_class_label(cls_name: str) -> str:
+    return CV_CLASS_VI_NAME.get(cls_name, cls_name)
+
+
+def _vi_class_with_rack(cls_name: str) -> str:
+    rack = (CV_CLASS_RACK_MAP.get(cls_name) or {}).get("rack_code")
+    label = _vi_class_label(cls_name)
+    return f"{label} ({rack})" if rack else label
+
 # Server-side per-task streak of consecutive clean-tray frames (for uploaded webcam verification).
 _unload_streak_lock = Lock()
 _unload_clean_streaks: dict[int, int] = {}
+_pickup_streak_lock = Lock()
+_pickup_clean_streaks: dict[int, int] = {}
 
 # Server-side sequential multi-rack delivery queue per robot_id: (head_task_id, [next task ids]).
 # Only a verified unload of head_task_id starts the next stop, so a failed/cancelled batch can never
@@ -58,6 +81,8 @@ _pending_batch_tasks: dict[int, tuple[int, list[int]]] = {}
 def reset_unload_streaks() -> None:
     with _unload_streak_lock:
         _unload_clean_streaks.clear()
+    with _pickup_streak_lock:
+        _pickup_clean_streaks.clear()
     with _batch_queue_lock:
         _pending_batch_tasks.clear()
 
@@ -92,6 +117,25 @@ class AmrCameraCaptureRequest(BaseModel):
     auto_navigate: bool = True
     require_unload_verification: bool = False
     robot_id: int | None = None
+
+
+class CvUnloadOverrideRequest(BaseModel):
+    action: Literal["complete", "skip_missing_and_continue"] = "complete"
+    missing_classes: list[str] = Field(default_factory=list)
+    auto_return_home: bool = True
+    reason: str | None = Field(default=None, max_length=240)
+
+
+class CvPickupDispatchRequest(BaseModel):
+    cargo_class: str = Field(min_length=1, max_length=64)
+    pickup_code: str = Field(default="HOME", min_length=1, max_length=32)
+    auto_navigate: bool = True
+    robot_id: int | None = None
+
+
+class CvPickupOverrideRequest(BaseModel):
+    require_unload_verification: bool = True
+    reason: str | None = Field(default=None, max_length=240)
 
 
 def _get_allowed_camera_base_url() -> str:
@@ -218,37 +262,6 @@ def _resolve_dispatch_plan(
 
     ordered_classes = _order_classes_by_route(list(confs_by_class.keys()), locations=locations)
     return ordered_classes, confs_by_class, None
-
-
-def _resolve_dispatch_class(recognition: dict) -> tuple[str | None, float | None, str | None]:
-    """Select a single unambiguous cargo class for auto-dispatch, or return block reason."""
-    detected = recognition.get("detected_objects") or []
-    if not detected:
-        return None, None, "Không phát hiện vật phẩm nào trên khay."
-
-    unknowns = [obj for obj in detected if obj.get("class_name") not in CV_CLASS_RACK_MAP]
-    if unknowns:
-        return None, None, "Phát hiện VẬT THỂ LẠ (ngoài 3 lớp chuẩn) — chặn điều phối để kiểm tra an toàn!"
-
-    unique_classes = {obj["class_name"] for obj in detected}
-    if len(unique_classes) > 1:
-        return (
-            None,
-            None,
-            f"Phát hiện nhiều loại hàng khác nhau trên khay ({', '.join(sorted(unique_classes))}) — vui lòng chọn kệ thủ công.",
-        )
-
-    cls_name = next(iter(unique_classes))
-    confs = [float(obj.get("confidence_percent", 0.0)) for obj in detected]
-    top_conf = max(confs)
-    min_conf = min(confs)
-    if recognition.get("needs_review") or any(obj.get("needs_review") for obj in detected):
-        return (
-            None,
-            min_conf,
-            f"Có vật phẩm nhận diện chưa đủ tin cậy ({min_conf:.1f}%) — cần người vận hành xác nhận.",
-        )
-    return cls_name, top_conf, None
 
 
 def _expected_class_for_task(db: Session, task: Task) -> tuple[str | None, Location | None]:
@@ -407,6 +420,81 @@ def dispatch_from_cv(
     }
 
 
+def _recover_batch_remaining_ids_from_db(db: Session, task_id: int) -> list[int]:
+    """Recover remaining stop IDs of a batch from EventLog metadata if RAM queue was reset."""
+    ev = db.scalar(
+        select(EventLog)
+        .where(
+            EventLog.task_id == task_id,
+            EventLog.source == "CV_DISPATCH_BATCH",
+            EventLog.event_type == "TASK_CREATED",
+        )
+        .order_by(EventLog.id.desc())
+    )
+    if ev is None or not ev.metadata_json:
+        return []
+    try:
+        meta = json.loads(ev.metadata_json)
+    except (TypeError, ValueError):
+        return []
+    raw_ids = meta.get("batch_remaining_task_ids")
+    if not isinstance(raw_ids, list):
+        return []
+    return [int(tid) for tid in raw_ids if isinstance(tid, int)]
+
+
+def _get_remaining_batch_tasks(db: Session, task: Task) -> list[Task]:
+    """Return still-WAITING subsequent stops that belong to this task's multi-stop batch."""
+    if task.robot_id is None:
+        return []
+    with _batch_queue_lock:
+        entry = _pending_batch_tasks.get(task.robot_id)
+        if entry is not None:
+            head_id, queued_ids = entry
+            if head_id != task.id:
+                return []
+            candidate_ids = list(queued_ids)
+        else:
+            candidate_ids = None
+
+    if candidate_ids is None:
+        candidate_ids = _recover_batch_remaining_ids_from_db(db, task.id)
+        if candidate_ids:
+            with _batch_queue_lock:
+                _pending_batch_tasks.setdefault(task.robot_id, (task.id, list(candidate_ids)))
+
+    waiting: list[Task] = []
+    for tid in candidate_ids:
+        candidate = db.get(Task, tid)
+        if (
+            candidate is not None
+            and candidate.status == "WAITING"
+            and candidate.robot_id == task.robot_id
+        ):
+            waiting.append(candidate)
+    return waiting
+
+
+def _expected_remaining_stops_for_task(db: Session, task: Task) -> list[dict]:
+    """Return ordered upcoming stops whose cargo MUST remain on the tray after unloading this task."""
+    stops: list[dict] = []
+    for next_task in _get_remaining_batch_tasks(db, task):
+        cls_name, dropoff = _expected_class_for_task(db, next_task)
+        if cls_name is None:
+            continue
+        rack_code = dropoff.code if dropoff is not None else CV_CLASS_RACK_MAP[cls_name]["rack_code"]
+        stops.append(
+            {
+                "task_id": next_task.id,
+                "task_code": next_task.task_code,
+                "class_name": cls_name,
+                "vi_name": _vi_class_label(cls_name),
+                "rack_code": rack_code,
+            }
+        )
+    return stops
+
+
 def _pop_next_queued_task(db: Session, robot_id: int, completed_task_id: int) -> tuple[Task | None, int]:
     """After completed_task_id was unloaded, pop the next still-WAITING stop of its batch.
 
@@ -414,9 +502,15 @@ def _pop_next_queued_task(db: Session, robot_id: int, completed_task_id: int) ->
     untouched."""
     with _batch_queue_lock:
         entry = _pending_batch_tasks.get(robot_id)
-        if entry is None or entry[0] != completed_task_id:
-            return None, 0
-        queue = list(entry[1])
+        if entry is None:
+            recovered = _recover_batch_remaining_ids_from_db(db, completed_task_id)
+            if not recovered:
+                return None, 0
+            queue = list(recovered)
+        else:
+            if entry[0] != completed_task_id:
+                return None, 0
+            queue = list(entry[1])
         while queue:
             next_id = queue.pop(0)
             candidate = db.get(Task, next_id)
@@ -481,6 +575,7 @@ def dispatch_batch_from_cv(
 
     created_tasks: list[Task] = []
     created_racks: list[Location] = []
+    created_products: list[Product] = []
     created_events = []
 
     for idx, cls_key in enumerate(ordered_classes, start=1):
@@ -490,7 +585,6 @@ def dispatch_batch_from_cv(
         if product is None:
             raise HTTPException(status_code=500, detail=f"Default CV product not found for {cls_key}")
 
-        conf_pct = data.confidences_by_class.get(cls_key)
         task = Task(
             task_code=f"AI-{max_id + idx:04d}",
             product_id=product.id,
@@ -504,7 +598,16 @@ def dispatch_batch_from_cv(
         )
         db.add(task)
         db.flush()
+        created_tasks.append(task)
+        created_racks.append(target_rack)
+        created_products.append(product)
 
+    for idx, (cls_key, task, target_rack, product) in enumerate(
+        zip(ordered_classes, created_tasks, created_racks, created_products),
+        start=1,
+    ):
+        conf_pct = data.confidences_by_class.get(cls_key)
+        remaining_ids_for_step = [t.id for t in created_tasks[idx:]]
         ev = add_event(
             db=db,
             event_type="TASK_CREATED",
@@ -524,10 +627,10 @@ def dispatch_batch_from_cv(
                 "require_unload_verification": require_verify,
                 "batch_step": idx,
                 "batch_total": len(ordered_classes),
+                "batch_remaining_task_ids": remaining_ids_for_step,
+                "expected_remaining_classes": ordered_classes[idx:],
             },
         )
-        created_tasks.append(task)
-        created_racks.append(target_rack)
         created_events.append(ev)
 
     db.commit()
@@ -658,6 +761,11 @@ def capture_and_predict_amr_camera(
                 db=db,
             )
 
+    nav_state_str = (navigation_state.get_status() or {}).get("state")
+    robot_moving = nav_state_str in {"SENDING", "NAVIGATING"}
+    if robot_moving and not data.auto_dispatch and block_reason and "VẬT THỂ LẠ" in block_reason:
+        block_reason = None
+
     return {
         "camera_url": base_url,
         "image_data_url": f"data:image/jpeg;base64,{base64.b64encode(jpeg_bytes).decode('ascii')}",
@@ -667,36 +775,381 @@ def capture_and_predict_amr_camera(
         "mapped_rack": mapped_rack,
         "mapped_racks": mapped_racks,
         "block_reason": block_reason,
+        "robot_moving": robot_moving,
         "dispatch": dispatch_result,
     }
 
 
-def _evaluate_unload_frame(recognition: dict, expected_class: str, rack_code: str) -> tuple[bool, int, str]:
-    """Evaluate a single tray frame against server-enforced unload rules (zero remaining expected item)."""
+def _evaluate_unload_frame(
+    recognition: dict,
+    expected_class: str,
+    rack_code: str,
+    expected_remaining_classes: list[str] | None = None,
+) -> tuple[bool, int, str, str | None, list[str], list[str]]:
+    """Evaluate a tray frame at the delivery rack against expected unload & remaining cargo.
+
+    Once the robot has departed, foreign objects (OOD) are no longer expected on the tray;
+    instead we verify:
+    1. No ambiguous/low-confidence frame (e.g. hand reaching into tray or motion blur).
+    2. All items belonging to upcoming batch stops are STILL on the tray (catches wrong-item removal!).
+    3. Zero items of expected_class remain on the tray.
+    4. No unexpected/swapped cargo item remains on the tray (e.g. wrong item placed on tray at final rack).
+    """
     detected = recognition.get("detected_objects") or []
-    unknowns = [obj for obj in detected if obj.get("class_name") not in CV_CLASS_RACK_MAP]
     remaining_expected = sum(1 for obj in detected if obj.get("class_name") == expected_class)
     low_conf_objects = [obj for obj in detected if obj.get("needs_review")]
 
-    if unknowns:
-        return (
-            False,
-            remaining_expected,
-            f"Phát hiện vật thể lạ trên khay tại {rack_code} — chưa mở khóa đi tiếp, vui lòng kiểm tra lại khay hàng!",
-        )
-    if remaining_expected > 0:
-        return (
-            False,
-            remaining_expected,
-            f"Vẫn còn {remaining_expected} kiện {expected_class} trên khay tại {rack_code} — hãy lấy đúng vật phẩm bỏ lên kệ trước khi đi tiếp.",
-        )
     if low_conf_objects:
         return (
             False,
             remaining_expected,
-            f"Vẫn còn vật thể nhận diện chưa rõ trên khay tại {rack_code} — vui lòng kiểm tra khay trống rồi thử lại.",
+            f"Khung hình chưa rõ (có tay người hoặc rung mờ) tại {rack_code} — vui lòng rút tay khỏi khay rồi thử lại.",
+            "LOW_CONFIDENCE",
+            [],
+            [],
         )
-    return True, 0, ""
+
+    detected_known = Counter(
+        obj.get("class_name")
+        for obj in detected
+        if obj.get("class_name") in CV_CLASS_RACK_MAP
+    )
+    expected_remaining_list = [
+        c for c in (expected_remaining_classes or []) if c in CV_CLASS_RACK_MAP and c != expected_class
+    ]
+    expected_remaining_counts = Counter(expected_remaining_list)
+
+    missing_classes = [
+        cls_name
+        for cls_name, need in expected_remaining_counts.items()
+        if detected_known.get(cls_name, 0) < need
+    ]
+    unexpected_classes = [
+        cls_name
+        for cls_name, count in detected_known.items()
+        if cls_name != expected_class and count > expected_remaining_counts.get(cls_name, 0)
+    ]
+
+    expected_vi = _vi_class_label(expected_class)
+
+    if missing_classes:
+        missing_desc = ", ".join(_vi_class_with_rack(c) for c in missing_classes)
+        if remaining_expected > 0:
+            return (
+                False,
+                remaining_expected,
+                (
+                    f"CẢNH BÁO LẤY NHẦM HÀNG: Bạn đã lấy nhầm {missing_desc} ra khỏi khay, "
+                    f"trong khi {expected_vi} của {rack_code} vẫn còn trên khay! "
+                    f"Vui lòng đặt lại {missing_desc} lên khay và lấy đúng {expected_vi}."
+                ),
+                "WRONG_AND_STILL_PRESENT",
+                missing_classes,
+                unexpected_classes,
+            )
+        return (
+            False,
+            0,
+            (
+                f"CẢNH BÁO LẤY NHẦM HÀNG CỦA KỆ KHÁC: Thiếu {missing_desc} trên khay tại {rack_code}! "
+                f"Chưa mở khóa đi tiếp — vui lòng đặt lại {missing_desc} lên khay (hoặc bấm bỏ qua chặng đó)."
+            ),
+            "WRONG_ITEM_REMOVED",
+            missing_classes,
+            unexpected_classes,
+        )
+
+    if remaining_expected > 0:
+        return (
+            False,
+            remaining_expected,
+            f"Vẫn còn {remaining_expected} kiện {expected_vi} trên khay tại {rack_code} — hãy lấy đúng vật phẩm bỏ lên kệ trước khi đi tiếp.",
+            "ITEM_STILL_ON_TRAY",
+            [],
+            unexpected_classes,
+        )
+
+    if unexpected_classes:
+        unexpected_desc = ", ".join(_vi_class_with_rack(c) for c in unexpected_classes)
+        return (
+            False,
+            0,
+            (
+                f"CẢNH BÁO DƯ / TRÁO HÀNG TRÊN KHAY: Phát hiện {unexpected_desc} không thuộc phần hàng cần giữ lại tại {rack_code} — "
+                "vui lòng kiểm tra lại khay trước khi cho xe đi tiếp."
+            ),
+            "UNEXPECTED_ITEM_ON_TRAY",
+            [],
+            unexpected_classes,
+        )
+
+    return True, 0, "", None, [], []
+
+
+def _advance_after_unload(
+    db: Session,
+    background_tasks: BackgroundTasks,
+    task: Task,
+    dropoff: Location | None,
+    message: str,
+    auto_return_home: bool,
+) -> tuple[bool, str | None, bool, dict | None, int]:
+    """Complete ARRIVED_AT_DELIVERY task and dispatch next batch stop or return HOME."""
+    try:
+        navigation_status, exec_events = task_executor.complete_verified_unload(
+            db, task, message=message
+        )
+    except TaskExecutorError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        with _unload_streak_lock:
+            _unload_clean_streaks.pop(task.id, None)
+
+    publish_executor_updates(background_tasks, navigation_status, exec_events)
+
+    returned_home = False
+    return_home_note = None
+    dispatched_next = False
+    next_task_payload = None
+    remaining_queued_stops = 0
+
+    next_task, remaining_queued_stops = _pop_next_queued_task(db, task.robot_id, task.id)
+    if next_task is not None:
+        try:
+            next_nav, next_events = task_executor.start_direct_delivery(
+                db,
+                next_task,
+                require_unload_verification=True,
+            )
+            publish_executor_updates(background_tasks, next_nav, next_events)
+            next_row = db.execute(task_query().where(Task.id == next_task.id)).first()
+            next_task_payload = build_task_response(next_row)
+            queue_broadcast(background_tasks, "TASK_UPDATED", next_task_payload)
+            dispatched_next = True
+            next_rack_loc = db.get(Location, next_task.dropoff_location_id)
+            next_rack_code = next_rack_loc.code if next_rack_loc is not None else "kệ tiếp theo"
+            return_home_note = (
+                f"Tự động chuyển sang chặng kế tiếp: {next_task.task_code} → {next_rack_code} "
+                f"(chưa về HOME vì vẫn còn hàng trên khay)."
+            )
+        except TaskExecutorError as exc:
+            db.rollback()
+            return_home_note = f"Chưa tự động chạy chặng kế tiếp {next_task.task_code}: {exc}"
+    elif auto_return_home:
+        sync_info = sync_arena_stations_and_products(db)
+        home = sync_info["locations"].get("HOME")
+        nav_status = navigation_state.get_status()
+        ros_status = ros_state.get_status()
+        if (
+            home is not None
+            and ros_status.get("nav2_online")
+            and nav_status.get("state") not in {"SENDING", "NAVIGATING"}
+        ):
+            try:
+                home_nav = navigation_state.create_goal(
+                    home.x,
+                    home.y,
+                    home.yaw,
+                    location={"id": home.id, "code": home.code, "name": home.name},
+                )
+                queue_broadcast(background_tasks, "NAVIGATION_STATUS_UPDATED", home_nav)
+                returned_home = True
+                return_home_note = (
+                    f"Đã tự động gọi AMR về {home.code} ({home.x:.2f}, {home.y:.2f}) — "
+                    "vui lòng đợi robot về tới HOME trước khi gửi nhiệm vụ mới."
+                )
+            except ValueError as exc:
+                return_home_note = f"Chưa gửi lệnh về HOME: {exc}"
+        else:
+            return_home_note = "Nav2 chưa sẵn sàng nên chưa tự động gọi AMR về HOME."
+
+    if dropoff is not None:
+        db.refresh(dropoff)
+        queue_broadcast(background_tasks, "INVENTORY_UPDATED", build_inventory_snapshot(db))
+
+    return returned_home, return_home_note, dispatched_next, next_task_payload, remaining_queued_stops
+
+
+@router.get("/tasks/{task_id}/unload-context")
+def get_task_unload_context(
+    task_id: int,
+    db: Session = Depends(get_db),
+):
+    """Return expected item to unload at this rack and items that must remain on the tray."""
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhiệm vụ.")
+    expected_class, dropoff = _expected_class_for_task(db, task)
+    rack_code = (
+        dropoff.code
+        if dropoff is not None
+        else (CV_CLASS_RACK_MAP.get(expected_class or "", {}).get("rack_code"))
+    )
+    remaining_stops = _expected_remaining_stops_for_task(db, task)
+    return {
+        "task_id": task.id,
+        "task_code": task.task_code,
+        "status": task.status,
+        "expected_class": expected_class,
+        "expected_vi_name": _vi_class_label(expected_class) if expected_class else None,
+        "rack_code": rack_code,
+        "expected_remaining_classes": [s["class_name"] for s in remaining_stops],
+        "remaining_stops": remaining_stops,
+    }
+
+
+@router.post("/tasks/{task_id}/override-unload")
+def override_task_unload(
+    task_id: int,
+    data: CvUnloadOverrideRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Operator escape hatch at ARRIVED_AT_DELIVERY: manual confirm or skip mistakenly-removed next stop."""
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhiệm vụ.")
+    if task.status != "ARRIVED_AT_DELIVERY":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nhiệm vụ {task.task_code} đang ở trạng thái {task.status}, chưa ở trạm chờ dỡ hàng.",
+        )
+
+    expected_class, dropoff = _expected_class_for_task(db, task)
+    rack_code = (
+        dropoff.code
+        if dropoff is not None
+        else (CV_CLASS_RACK_MAP.get(expected_class or "", {}).get("rack_code") or "kệ đích")
+    )
+
+    skipped_tasks: list[dict] = []
+    if data.action == "skip_missing_and_continue":
+        target_missing = {c.strip().lower() for c in data.missing_classes if c and c.strip()}
+        if not target_missing:
+            raise HTTPException(
+                status_code=400,
+                detail="Cần chỉ rõ danh sách món bị lấy nhầm (missing_classes) khi bỏ qua chặng.",
+            )
+        remaining_tasks = _get_remaining_batch_tasks(db, task)
+        to_cancel = []
+        for rt in remaining_tasks:
+            rt_cls, _ = _expected_class_for_task(db, rt)
+            if rt_cls in target_missing:
+                to_cancel.append((rt, rt_cls))
+        for rt, rt_cls in to_cancel:
+            try:
+                _, cancel_events = task_executor.cancel(db, rt)
+                for ev in cancel_events:
+                    queue_event(background_tasks, ev)
+            except TaskExecutorError:
+                rt.status = "CANCELLED"
+                db.commit()
+            rt_row = db.execute(task_query().where(Task.id == rt.id)).first()
+            rt_payload = build_task_response(rt_row)
+            queue_broadcast(background_tasks, "TASK_UPDATED", rt_payload)
+            skipped_tasks.append(
+                {"task_id": rt.id, "task_code": rt.task_code, "class_name": rt_cls}
+            )
+        skipped_desc = ", ".join(
+            f"{s['task_code']} ({_vi_class_label(s['class_name'] or '')})" for s in skipped_tasks
+        )
+        msg = (
+            f"Người vận hành xác nhận bỏ qua chặng bị lấy nhầm [{skipped_desc}] "
+            f"và hoàn thành {task.task_code} tại {rack_code}."
+            if skipped_tasks
+            else f"Người vận hành xác nhận hoàn thành thủ công {task.task_code} tại {rack_code}."
+        )
+    else:
+        reason_suffix = f" ({data.reason})" if data.reason else ""
+        msg = f"Người vận hành xác nhận thủ công đã dỡ hàng tại {rack_code}{reason_suffix}."
+
+    returned_home, return_home_note, dispatched_next, next_task_payload, remaining_queued_stops = (
+        _advance_after_unload(db, background_tasks, task, dropoff, msg, data.auto_return_home)
+    )
+    row = db.execute(task_query().where(Task.id == task.id)).first()
+    task_payload = build_task_response(row)
+    queue_broadcast(background_tasks, "TASK_UPDATED", task_payload)
+
+    return {
+        "verified": True,
+        "overridden": True,
+        "action": data.action,
+        "skipped_tasks": skipped_tasks,
+        "message": f"{msg} {return_home_note}".strip() if return_home_note else msg,
+        "returned_home": returned_home,
+        "dispatched_next": dispatched_next,
+        "next_task": next_task_payload,
+        "remaining_queued_stops": remaining_queued_stops,
+        "task": task_payload,
+    }
+
+
+def cleanup_cv_state_for_cancelled_task(
+    db: Session,
+    background_tasks: BackgroundTasks,
+    task: Task,
+) -> list[dict]:
+    """Clear per-task AI streaks and cancel any still-WAITING sibling stops of a CV batch."""
+    remaining_tasks = _get_remaining_batch_tasks(db, task)
+    with _unload_streak_lock:
+        _unload_clean_streaks.pop(task.id, None)
+    with _pickup_streak_lock:
+        _pickup_clean_streaks.pop(task.id, None)
+    if task.robot_id is not None:
+        with _batch_queue_lock:
+            entry = _pending_batch_tasks.get(task.robot_id)
+            if entry is not None and entry[0] == task.id:
+                _pending_batch_tasks.pop(task.robot_id, None)
+
+    cancelled_siblings: list[dict] = []
+    for rt in remaining_tasks:
+        try:
+            _, rt_events = task_executor.cancel(db, rt)
+            for ev in rt_events:
+                queue_event(background_tasks, ev)
+        except TaskExecutorError:
+            rt.status = "CANCELLED"
+            db.commit()
+        rt_row = db.execute(task_query().where(Task.id == rt.id)).first()
+        rt_payload = build_task_response(rt_row)
+        queue_broadcast(background_tasks, "TASK_UPDATED", rt_payload)
+        cancelled_siblings.append({"task_id": rt.id, "task_code": rt.task_code})
+    return cancelled_siblings
+
+
+@router.post("/tasks/{task_id}/cancel-batch")
+def cancel_cv_batch_task(
+    task_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Cancel an active CV task together with any still-WAITING remaining stops of its batch."""
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhiệm vụ.")
+    if task.status in {"COMPLETED", "FAILED", "CANCELLED"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nhiệm vụ {task.task_code} đã kết thúc ({task.status}).",
+        )
+
+    try:
+        nav_status, cancel_events = task_executor.cancel(db, task)
+    except TaskExecutorError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    publish_executor_updates(background_tasks, nav_status, cancel_events)
+
+    cancelled_siblings = cleanup_cv_state_for_cancelled_task(db, background_tasks, task)
+
+    row = db.execute(task_query().where(Task.id == task.id)).first()
+    task_payload = build_task_response(row)
+    queue_broadcast(background_tasks, "TASK_UPDATED", task_payload)
+
+    return {
+        "cancelled": True,
+        "task": task_payload,
+        "cancelled_queued_tasks": cancelled_siblings,
+    }
 
 
 @router.post("/tasks/{task_id}/verify-unload")
@@ -707,14 +1160,8 @@ def verify_task_unload(
     auto_return_home: bool = Form(default=True),
     db: Session = Depends(get_db),
 ):
-    """Verify via CV Ver3 that the expected cargo item has been unloaded at the target rack.
-
-    Server-enforced security rules:
-    - Never accepts a client-supplied remaining-count threshold (expected class count must be 0).
-    - Requires REQUIRED_UNLOAD_CLEAN_FRAMES (2) consecutive clean-tray frames so a single dark or
-      occluded frame cannot falsely unlock the robot.
-    - Pi camera mode automatically captures the 2nd confirmation frame after UNLOAD_CONFIRM_DELAY_SEC.
-    - Uploaded webcam mode tracks consecutive clean frames per task_id server-side.
+    """Verify via CV Ver3 that the expected cargo item has been unloaded at the target rack
+    AND that upcoming batch items remain untouched on the tray.
     """
     task = db.get(Task, task_id)
     if task is None:
@@ -734,6 +1181,12 @@ def verify_task_unload(
 
     cfg = get_tray_config()
     rack_code = dropoff.code if dropoff is not None else CV_CLASS_RACK_MAP[expected_class]["rack_code"]
+    remaining_stops = _expected_remaining_stops_for_task(db, task)
+    expected_remaining_classes = [s["class_name"] for s in remaining_stops]
+
+    issue_code: str | None = None
+    missing_classes: list[str] = []
+    unexpected_classes: list[str] = []
 
     if file is not None:
         try:
@@ -750,8 +1203,8 @@ def verify_task_unload(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        frame_clean, remaining_expected, reject_msg = _evaluate_unload_frame(
-            recognition, expected_class, rack_code
+        frame_clean, remaining_expected, reject_msg, issue_code, missing_classes, unexpected_classes = (
+            _evaluate_unload_frame(recognition, expected_class, rack_code, expected_remaining_classes)
         )
         with _unload_streak_lock:
             if frame_clean:
@@ -777,8 +1230,8 @@ def verify_task_unload(
                 recognition = predict_image(jpeg_bytes, rotate_deg=0, apply_ignore_regions=True)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            frame_clean, remaining_expected, reject_msg = _evaluate_unload_frame(
-                recognition, expected_class, rack_code
+            frame_clean, remaining_expected, reject_msg, issue_code, missing_classes, unexpected_classes = (
+                _evaluate_unload_frame(recognition, expected_class, rack_code, expected_remaining_classes)
             )
             if not frame_clean:
                 streak = 0
@@ -789,14 +1242,15 @@ def verify_task_unload(
 
     image_data_url = f"data:image/jpeg;base64,{base64.b64encode(jpeg_bytes).decode('ascii')}"
     verified = streak >= REQUIRED_UNLOAD_CLEAN_FRAMES
+    expected_vi = _vi_class_label(expected_class)
     if verified:
         message = (
             f"AI xác minh {REQUIRED_UNLOAD_CLEAN_FRAMES}/{REQUIRED_UNLOAD_CLEAN_FRAMES} khung hình liên tiếp "
-            f"đã dỡ đúng {expected_class} tại {rack_code} — mở khóa hoàn thành nhiệm vụ."
+            f"đã dỡ đúng {expected_vi} tại {rack_code} — mở khóa hoàn thành nhiệm vụ."
         )
     elif streak > 0:
         message = (
-            f"Khung hình {streak}/{REQUIRED_UNLOAD_CLEAN_FRAMES} xác nhận khay trống tại {rack_code} — "
+            f"Khung hình {streak}/{REQUIRED_UNLOAD_CLEAN_FRAMES} xác nhận đã dỡ đúng {expected_vi} tại {rack_code} — "
             "cần thêm 1 khung hình liên tiếp để chống nhầm lẫn trước khi mở khóa."
         )
     else:
@@ -806,74 +1260,11 @@ def verify_task_unload(
     return_home_note = None
     dispatched_next = False
     next_task_payload = None
-    remaining_queued_stops = 0
+    remaining_queued_stops = len(remaining_stops)
     if verified:
-        try:
-            navigation_status, exec_events = task_executor.complete_verified_unload(
-                db, task, message=message
-            )
-        except TaskExecutorError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        finally:
-            with _unload_streak_lock:
-                _unload_clean_streaks.pop(task_id, None)
-
-        publish_executor_updates(background_tasks, navigation_status, exec_events)
-
-        # Kiểm tra nếu còn chặng giao hàng tiếp theo trong cùng chuyến đa vật thể -> chạy luôn sang kệ kế tiếp!
-        next_task, remaining_queued_stops = _pop_next_queued_task(db, task.robot_id, task.id)
-        if next_task is not None:
-            try:
-                next_nav, next_events = task_executor.start_direct_delivery(
-                    db,
-                    next_task,
-                    require_unload_verification=True,
-                )
-                publish_executor_updates(background_tasks, next_nav, next_events)
-                next_row = db.execute(task_query().where(Task.id == next_task.id)).first()
-                next_task_payload = build_task_response(next_row)
-                queue_broadcast(background_tasks, "TASK_UPDATED", next_task_payload)
-                dispatched_next = True
-                next_rack_loc = db.get(Location, next_task.dropoff_location_id)
-                next_rack_code = next_rack_loc.code if next_rack_loc is not None else "kệ tiếp theo"
-                return_home_note = (
-                    f"Tự động chuyển sang chặng kế tiếp: {next_task.task_code} → {next_rack_code} "
-                    f"(chưa về HOME vì vẫn còn hàng trên khay)."
-                )
-            except TaskExecutorError as exc:
-                db.rollback()
-                return_home_note = f"Chưa tự động chạy chặng kế tiếp {next_task.task_code}: {exc}"
-        elif auto_return_home:
-            sync_info = sync_arena_stations_and_products(db)
-            home = sync_info["locations"].get("HOME")
-            nav_status = navigation_state.get_status()
-            ros_status = ros_state.get_status()
-            if (
-                home is not None
-                and ros_status.get("nav2_online")
-                and nav_status.get("state") not in {"SENDING", "NAVIGATING"}
-            ):
-                try:
-                    home_nav = navigation_state.create_goal(
-                        home.x,
-                        home.y,
-                        home.yaw,
-                        location={"id": home.id, "code": home.code, "name": home.name},
-                    )
-                    queue_broadcast(background_tasks, "NAVIGATION_STATUS_UPDATED", home_nav)
-                    returned_home = True
-                    return_home_note = (
-                        f"Đã tự động gọi AMR về {home.code} ({home.x:.2f}, {home.y:.2f}) — "
-                        "vui lòng đợi robot về tới HOME trước khi gửi nhiệm vụ mới."
-                    )
-                except ValueError as exc:
-                    return_home_note = f"Chưa gửi lệnh về HOME: {exc}"
-            else:
-                return_home_note = "Nav2 chưa sẵn sàng nên chưa tự động gọi AMR về HOME."
-
-        if dropoff is not None:
-            db.refresh(dropoff)
-            queue_broadcast(background_tasks, "INVENTORY_UPDATED", serialize_rack_inventory(dropoff))
+        returned_home, return_home_note, dispatched_next, next_task_payload, remaining_queued_stops = (
+            _advance_after_unload(db, background_tasks, task, dropoff, message, auto_return_home)
+        )
 
     row = db.execute(task_query().where(Task.id == task.id)).first()
     task_payload = build_task_response(row)
@@ -885,15 +1276,423 @@ def verify_task_unload(
         "confirmations": min(streak, REQUIRED_UNLOAD_CLEAN_FRAMES),
         "required_confirmations": REQUIRED_UNLOAD_CLEAN_FRAMES,
         "message": f"{message} {return_home_note}".strip() if return_home_note else message,
+        "issue_code": issue_code,
         "expected_class": expected_class,
         "rack_code": rack_code,
         "remaining_expected_count": remaining_expected,
+        "expected_remaining_classes": expected_remaining_classes,
+        "remaining_stops": remaining_stops,
+        "missing_classes": missing_classes,
+        "unexpected_classes": unexpected_classes,
         "returned_home": returned_home,
         "dispatched_next": dispatched_next,
         "next_task": next_task_payload,
         "remaining_queued_stops": remaining_queued_stops,
         "image_data_url": image_data_url,
         "recognition": recognition,
+        "task": task_payload,
+    }
+
+
+def _evaluate_pickup_frame(
+    recognition: dict,
+    expected_class: str,
+    pickup_code: str,
+    rack_code: str,
+) -> tuple[bool, str, str | None, list[str], list[str]]:
+    """Evaluate a tray frame at HOME/PICKUP before departure.
+
+    Pre-departure checks are strict:
+    1. Any foreign object (OOD) immediately blocks departure.
+    2. Ambiguous / low-confidence frames (hand reaching in, blur) block departure.
+    3. Empty tray waits for the expected cargo item to be placed.
+    4. Wrong cargo class (e.g. box placed when cylinder is ordered) blocks with red warning.
+    5. Extra cargo item alongside the expected item blocks to prevent misdelivery.
+    6. Exact match (expected_class present, 0 OOD, 0 extra classes) passes!
+    """
+    detected = recognition.get("detected_objects") or []
+    ood_objects = [
+        obj for obj in detected if obj.get("class_name") not in CV_CLASS_RACK_MAP
+    ]
+    if ood_objects:
+        return (
+            False,
+            f"CẢNH BÁO VẬT THỂ LẠ (OOD) trên khay tại {pickup_code} — chặn xuất phát! "
+            "Vui lòng lấy vật thể lạ ra khỏi khay trước khi đi giao.",
+            "OOD_BLOCKED",
+            [],
+            [str(obj.get("class_name") or "unknown") for obj in ood_objects],
+        )
+
+    low_conf = [obj for obj in detected if obj.get("needs_review")]
+    if low_conf:
+        return (
+            False,
+            f"Khung hình chưa rõ (có tay người hoặc rung mờ) tại {pickup_code} — "
+            "vui lòng rút tay khỏi khay rồi thử lại.",
+            "LOW_CONFIDENCE",
+            [],
+            [],
+        )
+
+    detected_known = [
+        obj.get("class_name")
+        for obj in detected
+        if obj.get("class_name") in CV_CLASS_RACK_MAP
+    ]
+    unique_known = list(dict.fromkeys(detected_known))
+    expected_vi = _vi_class_label(expected_class)
+
+    if not unique_known:
+        return (
+            False,
+            f"Đang chờ đặt {expected_vi} (giao {rack_code}) lên khay tại {pickup_code}...",
+            "EMPTY_TRAY",
+            [],
+            [],
+        )
+
+    extra_classes = [c for c in unique_known if c != expected_class]
+    if expected_class not in unique_known:
+        wrong_desc = ", ".join(_vi_class_with_rack(c) for c in extra_classes)
+        return (
+            False,
+            (
+                f"CẢNH BÁO ĐẶT SAI HÀNG: Đơn yêu cầu {expected_vi} (giao {rack_code}), "
+                f"nhưng trên khay đang là {wrong_desc} — vui lòng đổi lại đúng {expected_vi}!"
+            ),
+            "WRONG_ITEM_PLACED",
+            unique_known,
+            extra_classes,
+        )
+
+    if extra_classes:
+        extra_desc = ", ".join(_vi_class_with_rack(c) for c in extra_classes)
+        return (
+            False,
+            (
+                f"CẢNH BÁO DƯ HÀNG TRÊN KHAY: Đơn chỉ yêu cầu {expected_vi} (giao {rack_code}), "
+                f"nhưng đang có thêm {extra_desc} — vui lòng chỉ để đúng {expected_vi}!"
+            ),
+            "EXTRA_ITEM_PLACED",
+            unique_known,
+            extra_classes,
+        )
+
+    return True, "", None, unique_known, []
+
+
+@router.post("/tasks/dispatch-pickup", status_code=201)
+def dispatch_pickup_order(
+    data: CvPickupDispatchRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Create an ordered pickup-and-delivery task (pickup at HOME by default -> dropoff rack)
+    and dispatch AMR-01 to the pickup station to wait for AI cargo verification.
+    """
+    cls_key = data.cargo_class.strip().lower()
+    if cls_key not in CV_CLASS_RACK_MAP:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Loại hàng '{data.cargo_class}' không hợp lệ. Chỉ hỗ trợ: {', '.join(CV_CLASS_RACK_MAP.keys())}.",
+        )
+
+    sync_info = sync_arena_stations_and_products(db)
+    locations = sync_info["locations"]
+    meta = CV_CLASS_RACK_MAP[cls_key]
+
+    pickup_key = data.pickup_code.strip().upper()
+    pickup_loc = locations.get(pickup_key) or db.scalar(
+        select(Location).where(Location.code == pickup_key, Location.is_active.is_(True))
+    )
+    if pickup_loc is None:
+        pickup_loc = locations.get("HOME") or locations.get("PICKUP")
+    if pickup_loc is None:
+        raise HTTPException(status_code=400, detail="Không tìm thấy trạm nhận hàng (HOME/PICKUP).")
+
+    target_rack = locations[meta["rack_code"]]
+    product = db.scalar(select(Product).where(Product.product_code == meta["product_code"]))
+    if product is None:
+        raise HTTPException(status_code=500, detail="Không tìm thấy sản phẩm tương ứng trong hệ thống.")
+
+    robot = None
+    if data.robot_id is not None:
+        robot = db.get(Robot, data.robot_id)
+        if robot is None or not robot.is_active or robot.robot_type != "AMR":
+            raise HTTPException(status_code=400, detail="Robot AMR được chọn không hợp lệ hoặc chưa kích hoạt.")
+    else:
+        robot = db.scalar(
+            select(Robot)
+            .where(Robot.robot_type == "AMR", Robot.is_active.is_(True))
+            .order_by(Robot.id.asc())
+        )
+    if robot is None:
+        raise HTTPException(status_code=400, detail="Chưa có robot AMR hoạt động trong hệ thống.")
+
+    max_id = db.scalar(select(func.max(Task.id))) or 0
+    task = Task(
+        task_code=f"PK-{max_id + 1:04d}",
+        product_id=product.id,
+        robot_id=robot.id,
+        pickup_location_id=pickup_loc.id,
+        dropoff_location_id=target_rack.id,
+        status="WAITING",
+        progress=0,
+        is_paused=False,
+        cancel_requested=False,
+    )
+    db.add(task)
+    db.flush()
+    created_ev = add_event(
+        db=db,
+        event_type="TASK_CREATED",
+        source="CV_PICKUP_ORDER",
+        message=(
+            f"Tạo đơn lấy hàng {task.task_code}: lấy {_vi_class_label(cls_key)} tại {pickup_loc.code} "
+            f"→ giao {target_rack.code}."
+        ),
+        robot_id=robot.id,
+        task_id=task.id,
+        metadata={
+            "expected_class": cls_key,
+            "pickup_code": pickup_loc.code,
+            "target_rack_code": target_rack.code,
+        },
+    )
+    db.commit()
+    db.refresh(task)
+    db.refresh(created_ev)
+    queue_event(background_tasks, created_ev)
+
+    dispatched = False
+    nav_mode = "QUEUED_ONLY"
+    note = f"Đã tạo đơn {task.task_code} lấy {_vi_class_label(cls_key)} tại {pickup_loc.code}."
+    if data.auto_navigate:
+        try:
+            nav_status, exec_events = task_executor.start_pickup(db, task)
+            publish_executor_updates(background_tasks, nav_status, exec_events)
+            dispatched = True
+            nav_mode = "NAV2_LIVE"
+            note = (
+                f"Đã gọi {robot.robot_code} tới {pickup_loc.code} ({pickup_loc.x:.2f}, {pickup_loc.y:.2f}) "
+                f"để nhận {_vi_class_label(cls_key)} → giao {target_rack.code}."
+            )
+        except TaskExecutorError as exc:
+            db.rollback()
+            task = db.get(Task, task.id)
+            nav_mode = "QUEUED_OFFLINE"
+            note = f"Đã tạo đơn {task.task_code} ở trạng thái CHỜ (chưa gọi xe ngay: {exc})."
+
+    row = db.execute(task_query().where(Task.id == task.id)).first()
+    task_payload = build_task_response(row)
+    queue_broadcast(background_tasks, "TASK_UPDATED", task_payload)
+
+    return {
+        "dispatched": dispatched,
+        "nav_mode": nav_mode,
+        "message": note,
+        "expected_class": cls_key,
+        "pickup_code": pickup_loc.code,
+        "target_rack": serialize_rack_inventory(target_rack),
+        "task": task_payload,
+    }
+
+
+@router.post("/tasks/{task_id}/verify-pickup")
+def verify_task_pickup(
+    task_id: int,
+    background_tasks: BackgroundTasks,
+    file: UploadFile | None = File(default=None),
+    require_unload_verification: bool = Form(default=True),
+    db: Session = Depends(get_db),
+):
+    """Verify via CV Ver3 at ARRIVED_AT_PICKUP that the exact ordered cargo item is placed
+    on the tray with zero foreign objects (OOD). Once verified for 2 consecutive frames,
+    automatically dispatches AMR-01 to the task's dropoff rack.
+    """
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhiệm vụ.")
+    if task.status != "ARRIVED_AT_PICKUP":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nhiệm vụ {task.task_code} đang ở trạng thái {task.status}, chưa ở điểm nhận hàng (ARRIVED_AT_PICKUP).",
+        )
+
+    expected_class, dropoff = _expected_class_for_task(db, task)
+    if expected_class is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Không xác định được loại hàng cần lấy cho nhiệm vụ này.",
+        )
+
+    pickup_loc = db.get(Location, task.pickup_location_id)
+    pickup_code = pickup_loc.code if pickup_loc is not None else "HOME"
+    rack_code = dropoff.code if dropoff is not None else CV_CLASS_RACK_MAP[expected_class]["rack_code"]
+    cfg = get_tray_config()
+
+    issue_code: str | None = None
+    detected_classes: list[str] = []
+    unexpected_classes: list[str] = []
+
+    if file is not None:
+        try:
+            raw_jpeg = file.file.read(MAX_CAMERA_SNAPSHOT_BYTES + 1)
+        finally:
+            file.file.close()
+        if not raw_jpeg:
+            raise HTTPException(status_code=400, detail="Ảnh tải lên bị rỗng.")
+        if len(raw_jpeg) > MAX_CAMERA_SNAPSHOT_BYTES:
+            raise HTTPException(status_code=400, detail="Ảnh tải lên vượt quá giới hạn 5 MB.")
+        jpeg_bytes = rotate_jpeg_bytes(raw_jpeg, cfg["CAMERA_ROTATE"])
+        try:
+            recognition = predict_image(jpeg_bytes, rotate_deg=0, apply_ignore_regions=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        frame_ok, reject_msg, issue_code, detected_classes, unexpected_classes = (
+            _evaluate_pickup_frame(recognition, expected_class, pickup_code, rack_code)
+        )
+        with _pickup_streak_lock:
+            if frame_ok:
+                streak = _pickup_clean_streaks.get(task_id, 0) + 1
+                _pickup_clean_streaks[task_id] = streak
+            else:
+                _pickup_clean_streaks.pop(task_id, None)
+                streak = 0
+    else:
+        _wait_capture_settle(cfg)
+        streak = 0
+        reject_msg = ""
+        jpeg_bytes = b""
+        recognition = {}
+        for idx in range(REQUIRED_UNLOAD_CLEAN_FRAMES):
+            if idx > 0 and UNLOAD_CONFIRM_DELAY_SEC > 0:
+                time.sleep(UNLOAD_CONFIRM_DELAY_SEC)
+            raw_jpeg = _fetch_camera_snapshot(flush_frames=cfg["CAPTURE_FLUSH_FRAMES"])
+            jpeg_bytes = rotate_jpeg_bytes(raw_jpeg, cfg["CAMERA_ROTATE"])
+            try:
+                recognition = predict_image(jpeg_bytes, rotate_deg=0, apply_ignore_regions=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            frame_ok, reject_msg, issue_code, detected_classes, unexpected_classes = (
+                _evaluate_pickup_frame(recognition, expected_class, pickup_code, rack_code)
+            )
+            if not frame_ok:
+                streak = 0
+                break
+            streak += 1
+        with _pickup_streak_lock:
+            _pickup_clean_streaks.pop(task_id, None)
+
+    image_data_url = f"data:image/jpeg;base64,{base64.b64encode(jpeg_bytes).decode('ascii')}"
+    verified = streak >= REQUIRED_UNLOAD_CLEAN_FRAMES
+    expected_vi = _vi_class_label(expected_class)
+    dispatched_delivery = False
+
+    if verified:
+        message = (
+            f"AI xác minh {REQUIRED_UNLOAD_CLEAN_FRAMES}/{REQUIRED_UNLOAD_CLEAN_FRAMES} khung hình liên tiếp "
+            f"đã đặt đúng {expected_vi} tại {pickup_code} — bắt đầu giao tới {rack_code}."
+        )
+        try:
+            nav_status, exec_events = task_executor.confirm_verified_pickup_and_start_delivery(
+                db,
+                task,
+                message=message,
+                require_unload_verification=require_unload_verification,
+            )
+            publish_executor_updates(background_tasks, nav_status, exec_events)
+            dispatched_delivery = True
+        except TaskExecutorError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            with _pickup_streak_lock:
+                _pickup_clean_streaks.pop(task_id, None)
+    elif streak > 0:
+        message = (
+            f"Khung hình {streak}/{REQUIRED_UNLOAD_CLEAN_FRAMES} xác nhận đúng {expected_vi} tại {pickup_code} — "
+            "cần thêm 1 khung hình liên tiếp trước khi cho xe xuất phát."
+        )
+    else:
+        message = reject_msg
+
+    row = db.execute(task_query().where(Task.id == task.id)).first()
+    task_payload = build_task_response(row)
+    if verified:
+        queue_broadcast(background_tasks, "TASK_UPDATED", task_payload)
+
+    return {
+        "verified": verified,
+        "dispatched_delivery": dispatched_delivery,
+        "confirmations": min(streak, REQUIRED_UNLOAD_CLEAN_FRAMES),
+        "required_confirmations": REQUIRED_UNLOAD_CLEAN_FRAMES,
+        "message": message,
+        "issue_code": issue_code,
+        "expected_class": expected_class,
+        "expected_vi_name": expected_vi,
+        "pickup_code": pickup_code,
+        "rack_code": rack_code,
+        "detected_classes": detected_classes,
+        "unexpected_classes": unexpected_classes,
+        "image_data_url": image_data_url,
+        "recognition": recognition,
+        "task": task_payload,
+    }
+
+
+@router.post("/tasks/{task_id}/override-pickup")
+def override_task_pickup(
+    task_id: int,
+    data: CvPickupOverrideRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """Operator escape hatch at ARRIVED_AT_PICKUP to manually confirm cargo and depart to rack."""
+    task = db.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhiệm vụ.")
+    if task.status != "ARRIVED_AT_PICKUP":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nhiệm vụ {task.task_code} đang ở trạng thái {task.status}, chưa ở điểm nhận hàng.",
+        )
+
+    expected_class, dropoff = _expected_class_for_task(db, task)
+    pickup_loc = db.get(Location, task.pickup_location_id)
+    pickup_code = pickup_loc.code if pickup_loc is not None else "HOME"
+    rack_code = (
+        dropoff.code
+        if dropoff is not None
+        else (CV_CLASS_RACK_MAP.get(expected_class or "", {}).get("rack_code") or "kệ đích")
+    )
+    reason_suffix = f" ({data.reason})" if data.reason else ""
+    msg = f"Người vận hành xác nhận thủ công đã nhận hàng tại {pickup_code} → đi giao {rack_code}{reason_suffix}."
+
+    try:
+        nav_status, exec_events = task_executor.confirm_verified_pickup_and_start_delivery(
+            db,
+            task,
+            message=msg,
+            require_unload_verification=data.require_unload_verification,
+        )
+    except TaskExecutorError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        with _pickup_streak_lock:
+            _pickup_clean_streaks.pop(task.id, None)
+
+    publish_executor_updates(background_tasks, nav_status, exec_events)
+    row = db.execute(task_query().where(Task.id == task.id)).first()
+    task_payload = build_task_response(row)
+    queue_broadcast(background_tasks, "TASK_UPDATED", task_payload)
+
+    return {
+        "verified": True,
+        "overridden": True,
+        "dispatched_delivery": True,
+        "message": msg,
         "task": task_payload,
     }
 

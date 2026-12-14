@@ -93,7 +93,7 @@ export function RobotNavigation({ robot, task, live, onOpenNavigation = null }) 
 }
 
 
-export function RobotCamera({ robot }) {
+export function RobotCamera({ robot, live = null }) {
   return (
     <div className="robot-detail-content">
       <section className="robot-info-section">
@@ -102,7 +102,7 @@ export function RobotCamera({ robot }) {
         {robot.robot_type === 'LINE' ? (
           <UsbCameraPreview />
         ) : (
-          <AmrCameraPanel robot={robot} />
+          <AmrCameraPanel robot={robot} live={live} />
         )}
       </section>
     </div>

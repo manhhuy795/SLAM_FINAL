@@ -1,12 +1,17 @@
-import { SVG_LEFT, SVG_TOP, SVG_WIDTH, SVG_HEIGHT, toSvgX, toSvgY, canPlaceOnFallbackMap } from './fallbackCoordinates';
+import {
+  SVG_LEFT,
+  SVG_TOP,
+  SVG_WIDTH,
+  SVG_HEIGHT,
+  computeFallbackBounds,
+  toSvgX,
+  toSvgY,
+  canPlaceOnFallbackMap,
+} from './fallbackCoordinates';
 import RestrictedZone from './RestrictedZones';
 import LocationsLayer from './LocationsLayer';
+import { TERMINAL_TASK_STATUSES } from '../../../shared/taskStatus';
 
-const TERMINAL_TASK_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
 
 
 export default function FallbackWarehouseMap({ locations, robots, tasks }) {
@@ -19,6 +24,7 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
 
 
   const positionedRobots = robots.filter(canPlaceOnFallbackMap);
+  const bounds = computeFallbackBounds(locations, positionedRobots);
   const unpositionedCount = robots.filter(robot => robot.robot_type !== 'LINE' && !canPlaceOnFallbackMap(robot)).length;
   const uncalibratedAgvs = robots.filter(robot => robot.robot_type === 'LINE');
 
@@ -84,18 +90,15 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
 
 
           {/* Tọa độ */}
-          <MapCoordinates />
+          <MapCoordinates bounds={bounds} />
 
 
-          {/* Khu vực hạn chế:
-              đây là geometry của testbed,
-              không phải location point trong DB.
-          */}
-          <RestrictedZone />
+          {/* Khu vực hạn chế: chỉ hiển thị trên sơ đồ testbed 12x8m cũ */}
+          {!bounds.isCompactArena && <RestrictedZone />}
 
 
           {/* Location thật từ DB */}
-          <LocationsLayer locations={locations} activeTasks={activeTasks} />
+          <LocationsLayer locations={locations} activeTasks={activeTasks} bounds={bounds} />
 
 
           {/* Robot chỉ render khi có tọa độ thật */}
@@ -103,6 +106,7 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
             <RobotMarker
               key={robot.id}
               robot={robot}
+              bounds={bounds}
               task={findRobotTask(
                 robot.id,
                 activeTasks
@@ -125,32 +129,16 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
   );
 }
 
-function MapCoordinates() {
+function MapCoordinates({ bounds }) {
+  const fmt = (v) => `${Number(v).toFixed(1)}m`;
+  const topY = bounds.flipY ? bounds.maxY : bounds.minY;
+  const bottomY = bounds.flipY ? bounds.minY : bounds.maxY;
   return (
     <>
-      <MapText
-        x="20"
-        y="22"
-        text="[0.0, 0.0]"
-      />
-
-      <MapText
-        x="557"
-        y="22"
-        text="[12.0m, 0.0]"
-      />
-
-      <MapText
-        x="20"
-        y="314"
-        text="[0.0, 8.0m]"
-      />
-
-      <MapText
-        x="545"
-        y="314"
-        text="[12.0m, 8.0m]"
-      />
+      <MapText x="20" y="22" text={`[${fmt(bounds.minX)}, ${fmt(topY)}]`} />
+      <MapText x="542" y="22" text={`[${fmt(bounds.maxX)}, ${fmt(topY)}]`} />
+      <MapText x="20" y="314" text={`[${fmt(bounds.minX)}, ${fmt(bottomY)}]`} />
+      <MapText x="536" y="314" text={`[${fmt(bounds.maxX)}, ${fmt(bottomY)}]`} />
     </>
   );
 }
@@ -178,12 +166,13 @@ function MapText({
 // The fallback schematic has no map identity to validate AGV-local odometry against.
 function RobotMarker({
   robot,
+  bounds = null,
   task,
 }) {
   const status = robot.status;
 
-  const x = toSvgX(status.x);
-  const y = toSvgY(status.y);
+  const x = toSvgX(status.x, bounds);
+  const y = toSvgY(status.y, bounds);
 
   const online =
     status.online ?? false;

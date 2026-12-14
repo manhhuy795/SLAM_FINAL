@@ -6,7 +6,7 @@ const STATIONS = ['HOME', 'PICKUP', 'RACK_A', 'RACK_B', 'RACK_C', 'RACK_D'];
 const RACKS = STATIONS.slice(2);
 const CLASSES = ['cylinder', 'rectangular_box', 'triangular_prism'];
 const LABELS = {
-  robot: 'LINE-01 hoạt động', backend: 'Backend khả dụng', telemetry: 'ESP32 telemetry mới',
+  robot: 'Hồ sơ LINE-01 (kích hoạt DB)', backend: 'Backend khả dụng', telemetry: 'ESP32 telemetry mới',
   map: 'Saved Map đang chọn', HOME: 'Trạm HOME', PICKUP: 'Trạm PICKUP',
   racks: 'Các rack giao hàng', graph: 'Đồ thị trạm và tuyến',
   class_mapping: 'Phân loại → rack', vision: 'Vision / capture', dispatch: 'Dispatch thực',
@@ -171,7 +171,7 @@ export default function AgvMissionConfiguration({ robot, operatorId, agvState, o
     </details>
 
     <div className="agv-mission-preview">
-      <h3>SIMULATED MISSION PREVIEW — chỉ đọc</h3>
+      <h3>Xem trước hành trình mô phỏng — chỉ đọc</h3>
       <div className="agv-config-row">
         <label>Cargo class <select value={cargoClass} onChange={(event) => setCargoClass(event.target.value)}>
           <option value="">Chọn class</option>

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   CirclePause,
   CirclePlay,
+  ClipboardList,
   ClipboardPlus,
   Package,
   RotateCcw,
@@ -23,16 +24,20 @@ import {
   createTask,
   getLocations,
   getProducts,
+  getRobots,
   getTaskProofs,
   getTasks,
   pauseTask,
   resumeTask,
   startTask,
+  verifyTaskPickup,
+  verifyTaskUnload,
 } from '../../services/api';
 import {
   subscribeRealtime,
   subscribeRealtimeStatus,
 } from '../../services/realtime';
+import { TERMINAL_TASK_STATUSES } from '../../shared/taskStatus';
 
 
 const lifecycle = [
@@ -120,17 +125,17 @@ const STATUS_CONFIG = {
 };
 
 
-const TERMINAL_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
 
 
-export default function Tasks({ operatorId }) {
+export default function Tasks({
+  operatorId,
+  amrLiveOnline = false,
+  onOpenCamera = null,
+}) {
   const [tasks, setTasks] = useState([]);
   const [products, setProducts] = useState([]);
   const [locations, setLocations] = useState([]);
+  const [robots, setRobots] = useState([]);
 
   const [selectedTaskId, setSelectedTaskId] =
     useState(null);
@@ -185,15 +190,18 @@ export default function Tasks({ operatorId }) {
         taskData,
         productData,
         locationData,
+        robotData,
       ] = await Promise.all([
         getTasks(),
         getProducts(),
         getLocations(),
+        getRobots().catch(() => []),
       ]);
 
       setTasks(taskData);
       setProducts(productData);
       setLocations(locationData);
+      if (Array.isArray(robotData)) setRobots(robotData);
 
       setSelectedTaskId(
         taskData[0]?.id ?? null
@@ -214,6 +222,15 @@ export default function Tasks({ operatorId }) {
     loadInitialData();
 
     const unsubscribe = subscribeRealtime((message) => {
+      if (message.type === 'ROBOT_STATUS_UPDATED' && message.data) {
+        setRobots((current) => {
+          const exists = current.some((robot) => robot.id === message.data.id);
+          return exists
+            ? current.map((robot) => (robot.id === message.data.id ? message.data : robot))
+            : [...current, message.data];
+        });
+        return;
+      }
       if (message.type !== 'TASK_UPDATED') {
         return;
       }
@@ -387,10 +404,6 @@ export default function Tasks({ operatorId }) {
     <div className="tasks-page">
       <div className="page-heading">
         <div>
-          <span className="page-eyebrow">
-            WRMS / NHIỆM VỤ
-          </span>
-
           <h1>
             Quản lý nhiệm vụ vận chuyển
           </h1>
@@ -613,11 +626,15 @@ export default function Tasks({ operatorId }) {
         {selectedTask && (
           <TaskDetail
             task={selectedTask}
+            robots={robots}
+            amrLiveOnline={amrLiveOnline}
             operatorId={operatorId}
             actionBusy={
               actionTaskId ===
               selectedTask.id
             }
+            onOpenCamera={onOpenCamera}
+            onRefreshTasks={loadTasks}
             onTogglePause={() =>
               togglePause(selectedTask)
             }
@@ -632,6 +649,16 @@ export default function Tasks({ operatorId }) {
             }
           />
         )}
+
+        {!selectedTask && (
+          <aside className="panel task-detail-panel task-detail-empty">
+            <ClipboardList size={22} aria-hidden="true" />
+            <strong>Chưa chọn nhiệm vụ</strong>
+            <span>
+              Chọn một dòng trong danh sách để xem chi tiết, tiến trình và các thao tác điều khiển.
+            </span>
+          </aside>
+        )}
       </div>
 
 
@@ -639,6 +666,8 @@ export default function Tasks({ operatorId }) {
         <CreateTaskModal
           products={products}
           locations={locations}
+          robots={robots}
+          amrLiveOnline={amrLiveOnline}
           retryTask={retryTask}
           onClose={() => {
             setCreateOpen(false);
@@ -661,7 +690,7 @@ function TaskStats({ tasks }) {
 
   const active = tasks.filter(
     (task) =>
-      !TERMINAL_STATUSES.has(
+      !TERMINAL_TASK_STATUSES.has(
         task.status
       ) &&
       task.status !== 'WAITING'
@@ -742,8 +771,12 @@ function TaskStatus({ task }) {
 
 function TaskDetail({
   task,
+  robots = [],
+  amrLiveOnline = false,
   operatorId,
   actionBusy,
+  onOpenCamera = null,
+  onRefreshTasks = null,
   onStart,
   onTogglePause,
   onCancel,
@@ -752,6 +785,8 @@ function TaskDetail({
   const [proofs, setProofs] = useState([]);
   const [proofType, setProofType] = useState(null);
   const [proofError, setProofError] = useState(null);
+  const [aiVerifyBusy, setAiVerifyBusy] = useState(false);
+  const [aiVerifyMsg, setAiVerifyMsg] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -791,6 +826,38 @@ function TaskDetail({
     !task.cancel_requested;
 
 
+  const assignedRobot = robots.find((item) => item.id === task.robot_id) || null;
+  const assignedRobotOnline = assignedRobot
+    ? (assignedRobot.robot_type === 'AMR'
+      ? (amrLiveOnline || Boolean(assignedRobot.status?.online))
+      : Boolean(assignedRobot.status?.online))
+    : false;
+  const assignedRobotOffline = Boolean(assignedRobot && !assignedRobotOnline);
+  const isAmrTask = !assignedRobot || assignedRobot.robot_type === 'AMR';
+
+  async function runAiVerify(stage) {
+    try {
+      setAiVerifyBusy(true);
+      setProofError(null);
+      setAiVerifyMsg('');
+      const form = new FormData();
+      if (stage === 'PICKUP') {
+        form.append('require_unload_verification', 'true');
+        const res = await verifyTaskPickup(task.id, form);
+        setAiVerifyMsg(res?.message || '');
+      } else {
+        form.append('auto_return_home', 'true');
+        const res = await verifyTaskUnload(task.id, form);
+        setAiVerifyMsg(res?.message || '');
+      }
+      if (onRefreshTasks) await onRefreshTasks();
+    } catch (err) {
+      setProofError(err.message || 'Lỗi xác minh AI.');
+    } finally {
+      setAiVerifyBusy(false);
+    }
+  }
+
   const canStart =
     task.status === 'WAITING' &&
     task.robot_id !== null &&
@@ -798,7 +865,7 @@ function TaskDetail({
 
 
   const canCancel =
-    !TERMINAL_STATUSES.has(task.status) &&
+    !TERMINAL_TASK_STATUSES.has(task.status) &&
     !task.cancel_requested;
 
 
@@ -960,6 +1027,35 @@ function TaskDetail({
           />
         </div>
 
+        {isAmrTask && (task.status === 'ARRIVED_AT_PICKUP' || task.status === 'ARRIVED_AT_DELIVERY') && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={aiVerifyBusy}
+              onClick={() => runAiVerify(task.status === 'ARRIVED_AT_PICKUP' ? 'PICKUP' : 'DELIVERY')}
+            >
+              <Camera size={14} />
+              {aiVerifyBusy
+                ? 'Đang quét xác minh AI...'
+                : (task.status === 'ARRIVED_AT_PICKUP' ? 'Quét AI nhận hàng (Pi 5)' : 'Quét AI dỡ hàng (Pi 5)')}
+            </button>
+            {onOpenCamera && (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => onOpenCamera(task.robot_code)}
+              >
+                Mở Camera AI
+              </button>
+            )}
+          </div>
+        )}
+
+        {aiVerifyMsg && (
+          <div className="create-task-note">{aiVerifyMsg}</div>
+        )}
+
         {proofError && (
           <div className="create-task-note">{proofError}</div>
         )}
@@ -982,11 +1078,12 @@ function TaskDetail({
             <button
               className="primary-button"
               type="button"
-              disabled={actionBusy}
+              disabled={actionBusy || assignedRobotOffline}
+              title={assignedRobotOffline ? `${assignedRobot.robot_code} đang ngoại tuyến` : 'Bắt đầu nhiệm vụ'}
               onClick={onStart}
             >
               <CirclePlay size={15} />
-              Bắt đầu nhiệm vụ
+              {assignedRobotOffline ? 'Robot đang ngoại tuyến' : 'Bắt đầu nhiệm vụ'}
             </button>
           )}
 
@@ -1030,7 +1127,7 @@ function TaskDetail({
 
 
       {task.cancel_requested &&
-        !TERMINAL_STATUSES.has(
+        !TERMINAL_TASK_STATUSES.has(
           task.status
         ) && (
           <div className="create-task-note">
@@ -1136,6 +1233,8 @@ function FilterButton({
 function CreateTaskModal({
   products,
   locations,
+  robots = [],
+  amrLiveOnline = false,
   retryTask,
   onClose,
   onCreated,
@@ -1144,71 +1243,76 @@ function CreateTaskModal({
     () =>
       locations.filter(
         (location) =>
-          location.location_type ===
-            'DELIVERY' &&
+          (location.location_type === 'RACK' || location.location_type === 'DELIVERY') &&
           location.is_active
       ),
     [locations]
   );
 
+  const pickupOptions = useMemo(
+    () =>
+      locations.filter(
+        (location) =>
+          (location.code === 'HOME' || location.location_type === 'HOME' || location.location_type === 'PICKUP') &&
+          location.is_active
+      ),
+    [locations]
+  );
+
+  const activeAmrRobots = useMemo(
+    () => robots.filter((r) => r.is_active && r.robot_type === 'AMR'),
+    [robots]
+  );
+
+  const defaultHomePickup = useMemo(
+    () =>
+      pickupOptions.find((loc) => loc.code === 'HOME')
+      || pickupOptions[0]
+      || null,
+    [pickupOptions]
+  );
 
   const initialProductId =
     retryTask?.product_id ??
     products[0]?.id ??
     '';
 
+  const initialProduct = products.find((p) => p.id === Number(initialProductId)) || null;
 
   const initialDestinationId =
     retryTask?.dropoff_location_id ??
-    destinations[0]?.id ??
+    (initialProduct?.default_rack_id && destinations.some((d) => d.id === initialProduct.default_rack_id)
+      ? initialProduct.default_rack_id
+      : destinations[0]?.id ?? '');
+
+  const initialPickupId =
+    retryTask?.pickup_location_id ??
+    defaultHomePickup?.id ??
     '';
 
+  const initialRobotId =
+    retryTask?.robot_id ??
+    activeAmrRobots[0]?.id ??
+    '';
 
-  const [
-    productId,
-    setProductId,
-  ] = useState(
-    String(initialProductId)
-  );
+  const [productId, setProductId] = useState(String(initialProductId));
+  const [pickupId, setPickupId] = useState(String(initialPickupId));
+  const [destinationId, setDestinationId] = useState(String(initialDestinationId));
+  const [robotId, setRobotId] = useState(String(initialRobotId));
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState(null);
 
-
-  const [
-    destinationId,
-    setDestinationId,
-  ] = useState(
-    String(initialDestinationId)
-  );
-
-
-  const [
-    submitting,
-    setSubmitting,
-  ] = useState(false);
-
-
-  const [
-    submitError,
-    setSubmitError,
-  ] = useState(null);
-
-
-  const selectedProduct =
-    products.find(
-      (product) =>
-        product.id ===
-        Number(productId)
-    );
-
+  function handleProductChange(nextProductId) {
+    setProductId(nextProductId);
+    const matched = products.find((p) => String(p.id) === String(nextProductId));
+    if (matched?.default_rack_id && destinations.some((d) => d.id === matched.default_rack_id)) {
+      setDestinationId(String(matched.default_rack_id));
+    }
+  }
 
   async function handleSubmit() {
-    if (
-      !productId ||
-      !destinationId
-    ) {
-      setSubmitError(
-        'Vui lòng chọn sản phẩm và điểm giao hàng.'
-      );
-
+    if (!productId || !destinationId) {
+      setSubmitError('Vui lòng chọn sản phẩm và điểm giao hàng.');
       return;
     }
 
@@ -1216,37 +1320,32 @@ function CreateTaskModal({
       setSubmitting(true);
       setSubmitError(null);
 
-      const created =
-        await createTask({
-          product_id:
-            Number(productId),
-
-          dropoff_location_id:
-            Number(destinationId),
-
-          robot_id: null,
-
-          retry_of_task_id:
-            retryTask?.status ===
-            'FAILED'
-              ? retryTask.id
-              : null,
-        });
+      const created = await createTask({
+        product_id: Number(productId),
+        pickup_location_id: pickupId ? Number(pickupId) : null,
+        dropoff_location_id: Number(destinationId),
+        robot_id: robotId ? Number(robotId) : null,
+        retry_of_task_id:
+          retryTask?.status === 'FAILED' ? retryTask.id : null,
+      });
 
       await onCreated(created);
     } catch (err) {
       console.error(err);
-
       setSubmitError(err.message);
     } finally {
       setSubmitting(false);
     }
   }
 
-
   return (
     <div className="modal-backdrop">
-      <div className="create-task-modal">
+      <div
+        className="create-task-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={retryTask ? 'Tạo lại nhiệm vụ' : 'Tạo nhiệm vụ vận chuyển'}
+      >
         <div className="modal-header">
           <div>
             <Package size={17} />
@@ -1260,123 +1359,95 @@ function CreateTaskModal({
 
           <button
             type="button"
+            aria-label="Đóng hộp thoại"
             onClick={onClose}
           >
             <XCircle size={17} />
           </button>
         </div>
 
-
         <div className="create-task-form">
           <label>
-            <span>Sản phẩm</span>
+            <span>Sản phẩm cần lấy &amp; giao</span>
 
             <select
               value={productId}
-              onChange={(event) =>
-                setProductId(
-                  event.target.value
-                )
-              }
+              onChange={(event) => handleProductChange(event.target.value)}
             >
-              {products.map(
-                (product) => (
-                  <option
-                    key={product.id}
-                    value={product.id}
-                  >
-                    {product.product_code}
-                    {' — '}
-                    {product.name}
-                  </option>
-                )
-              )}
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.product_code}
+                  {' — '}
+                  {product.name}
+                </option>
+              ))}
             </select>
           </label>
 
-
           <label>
-            <span>
-              Điểm nhận hàng
-            </span>
+            <span>Điểm nhận hàng (Kho lấy hàng)</span>
 
-            <input
-              value={
-                selectedProduct
-                  ? (
-                    selectedProduct
-                      .default_rack_name ??
-                    selectedProduct
-                      .default_rack_code
-                  )
-                  : ''
-              }
-              readOnly
-            />
+            <select
+              value={pickupId}
+              onChange={(event) => setPickupId(event.target.value)}
+            >
+              {pickupOptions.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.code === 'HOME'
+                    ? 'Kho lấy hàng (HOME — 0.00, 0.00)'
+                    : `${location.name} — ${location.code}`}
+                </option>
+              ))}
+            </select>
 
             <small>
-              Tự động lấy từ vị trí
-              mặc định của sản phẩm.
+              Mặc định dùng HOME làm kho lấy hàng; tới nơi AI sẽ kiểm tra đúng hàng trên khay mới cho đi giao.
             </small>
           </label>
 
-
           <label>
-            <span>
-              Điểm giao hàng
-            </span>
+            <span>Điểm giao hàng (Kệ đích)</span>
 
             <select
               value={destinationId}
-              onChange={(event) =>
-                setDestinationId(
-                  event.target.value
-                )
-              }
+              onChange={(event) => setDestinationId(event.target.value)}
             >
-              {destinations.map(
-                (location) => (
-                  <option
-                    key={location.id}
-                    value={location.id}
-                  >
-                    {location.name}
-                    {' — '}
-                    {location.code}
-                  </option>
-                )
-              )}
+              {destinations.map((location) => (
+                <option key={location.id} value={location.id}>
+                  {location.name}
+                  {' — '}
+                  {location.code}
+                </option>
+              ))}
             </select>
           </label>
 
+          <label>
+            <span>Robot thực hiện</span>
 
-          <div className="create-task-note">
-            Robot hiện chưa được gán
-            ở bước tạo nhiệm vụ.
-            Hệ thống điều phối sẽ
-            thực hiện việc gán robot.
-          </div>
-
+            <select
+              value={robotId}
+              onChange={(event) => setRobotId(event.target.value)}
+            >
+              <option value="">Chưa gán robot</option>
+              {activeAmrRobots.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.robot_code} ({(amrLiveOnline || r.status?.online) ? 'Trực tuyến' : 'Ngoại tuyến'})
+                </option>
+              ))}
+            </select>
+          </label>
 
           {retryTask && (
             <div className="create-task-note">
-              Nhiệm vụ mới sẽ tham
-              chiếu đến{' '}
-              {retryTask.task_code}
-              {' '}
-              thông qua
-              retry_of_task_id.
+              Nhiệm vụ mới sẽ tham chiếu đến {retryTask.task_code} thông qua retry_of_task_id.
             </div>
           )}
-
 
           {submitError && (
-            <div className="create-task-note">
-              {submitError}
-            </div>
+            <div className="create-task-note">{submitError}</div>
           )}
         </div>
-
 
         <div className="modal-actions">
           <button
@@ -1391,16 +1462,10 @@ function CreateTaskModal({
           <button
             className="primary-button"
             type="button"
-            disabled={
-              submitting ||
-              !productId ||
-              !destinationId
-            }
+            disabled={submitting || !productId || !destinationId}
             onClick={handleSubmit}
           >
-            {submitting
-              ? 'Đang tạo...'
-              : 'Tạo nhiệm vụ'}
+            {submitting ? 'Đang tạo...' : 'Tạo nhiệm vụ'}
           </button>
         </div>
       </div>

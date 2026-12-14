@@ -390,10 +390,10 @@ def create_task(
             detail="Dropoff location not found",
         )
 
-    if dropoff.location_type != "DELIVERY":
+    if dropoff.location_type not in {"DELIVERY", "RACK"}:
         raise HTTPException(
             status_code=400,
-            detail="Selected location is not a delivery location",
+            detail="Selected location is not a valid delivery or rack location",
         )
 
     robot = None
@@ -416,15 +416,45 @@ def create_task(
                 detail="Robot is inactive",
             )
 
-    pickup = db.get(
-        Location,
-        product.default_rack_id,
-    )
+    if data.pickup_location_id is not None:
+        pickup = db.get(Location, data.pickup_location_id)
+        if pickup is None or not pickup.is_active:
+            raise HTTPException(
+                status_code=400,
+                detail="Selected pickup location is missing or inactive",
+            )
+    elif dropoff.location_type == "RACK":
+        pickup = (
+            db.scalar(
+                select(Location).where(
+                    Location.code == "HOME",
+                    Location.is_active.is_(True),
+                )
+            )
+            or db.scalar(
+                select(Location).where(
+                    Location.location_type == "PICKUP",
+                    Location.is_active.is_(True),
+                )
+            )
+            or db.get(Location, product.default_rack_id)
+        )
+    else:
+        pickup = db.get(
+            Location,
+            product.default_rack_id,
+        )
 
     if pickup is None:
         raise HTTPException(
             status_code=400,
-            detail="Product default rack does not exist",
+            detail="Pickup location does not exist",
+        )
+
+    if pickup.id == dropoff.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Pickup and dropoff locations must be different",
         )
 
     max_id = db.scalar(
@@ -731,10 +761,31 @@ def request_cancel_task(
         )
 
     if task.robot_id is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Task has no assigned robot",
+        if task.status != "WAITING":
+            raise HTTPException(
+                status_code=400,
+                detail="Task has no assigned robot",
+            )
+        old_status = task.status
+        task.status = "CANCELLED"
+        task.cancel_requested = False
+        task.updated_at = datetime.utcnow()
+        event = add_event(
+            db=db,
+            event_type="TASK_STATUS_CHANGED",
+            source="OPERATOR",
+            message=f"Task {task.task_code} changed from {old_status} to CANCELLED.",
+            robot_id=None,
+            task_id=task.id,
+            metadata={"from_status": old_status, "to_status": "CANCELLED"},
         )
+        db.commit()
+        db.refresh(event)
+        queue_event(background_tasks, event)
+        row = db.execute(task_query().where(Task.id == task.id)).first()
+        response = build_task_response(row)
+        queue_broadcast(background_tasks, "TASK_UPDATED", response)
+        return response
 
     if robot and robot.robot_type == "LINE":
         try:
@@ -750,6 +801,9 @@ def request_cancel_task(
         navigation_status, executor_events = task_executor.cancel(db, task)
     except TaskExecutorError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
+
+    from app.api.routes.cv import cleanup_cv_state_for_cancelled_task
+    cleanup_cv_state_for_cancelled_task(db, background_tasks, task)
 
     command = add_robot_command(
         db=db,
@@ -1143,6 +1197,14 @@ def create_task_proof(
         "TASK_UPDATED",
         build_task_response(row),
     )
+
+    if is_verified and proof.proof_type == "DELIVERY":
+        from app.services.inventory import build_inventory_snapshot
+        queue_broadcast(
+            background_tasks,
+            "INVENTORY_UPDATED",
+            build_inventory_snapshot(db),
+        )
 
     return build_proof_response(proof)
 

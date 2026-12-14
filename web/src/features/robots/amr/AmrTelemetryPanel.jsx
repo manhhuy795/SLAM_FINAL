@@ -64,7 +64,7 @@ export default function AmrTelemetryPanel({ robotId }) {
 
   return <div className="robot-detail-content" aria-label="AMR telemetry">
     <section className="robot-info-section">
-      <h3>CẢM BIẾN &amp; TELEMETRY PHẦN CỨNG (AMR-01)</h3>
+      <h3>Cảm biến &amp; telemetry phần cứng (AMR-01)</h3>
       <p>Odometry là tọa độ cục bộ theo hệ odom (encoder); vị trí chính xác trên sa bàn xem tại mục Điều hướng (hệ map).</p>
       {error && <p role="alert">{error}</p>}
       <div className="robot-info-table">{rows.map(([label, value]) =>

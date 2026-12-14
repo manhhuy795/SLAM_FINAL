@@ -18,7 +18,7 @@ function formatClassVi(name) {
   return name || "Không xác định";
 }
 
-export default function AiRecognition() {
+export default function AiRecognition({ amrLiveOnline = false }) {
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
   const [result, setResult] = useState(null);
@@ -114,6 +114,7 @@ export default function AiRecognition() {
         predicted_class: targetClass,
         confidence_percent: result?.confidence_percent ?? null,
         auto_navigate: true,
+        require_unload_verification: true,
       });
       setDispatchResult(res);
     } catch (cause) {
@@ -142,6 +143,7 @@ export default function AiRecognition() {
         predicted_classes: targetClasses,
         confidences_by_class: confsByClass,
         auto_navigate: true,
+        require_unload_verification: true,
       });
       setDispatchResult(res);
     } catch (cause) {
@@ -426,7 +428,8 @@ export default function AiRecognition() {
                         <button
                           className="primary-button"
                           type="button"
-                          disabled={dispatchBusy}
+                          disabled={dispatchBusy || !amrLiveOnline}
+                          title={!amrLiveOnline ? "AMR-01 đang ngoại tuyến" : undefined}
                           onClick={() => handleDispatchBatchAmr(validClasses)}
                           style={{ width: "100%", justifyContent: "center" }}
                         >
@@ -441,7 +444,8 @@ export default function AiRecognition() {
                               key={cls}
                               className="secondary-button"
                               type="button"
-                              disabled={dispatchBusy}
+                              disabled={dispatchBusy || !amrLiveOnline}
+                              title={!amrLiveOnline ? "AMR-01 đang ngoại tuyến" : undefined}
                               onClick={() => handleDispatchAmr(cls)}
                               style={{ flex: "1 1 140px", justifyContent: "center", fontSize: "0.82rem" }}
                             >
@@ -453,12 +457,13 @@ export default function AiRecognition() {
                     ) : (
                       <>
                         <p className="muted-label" style={{ margin: "0 0 0.7rem" }}>
-                          Phân loại <strong>{rackInfo.viName}</strong> → tự động giao về <strong>{rackInfo.label}</strong> và cộng tồn kho +1 khi hoàn thành.
+                          Phân loại <strong>{rackInfo.viName}</strong> → tự động giao về <strong>{rackInfo.label}</strong> (khóa xác minh dỡ hàng AI &amp; cộng tồn kho +1).
                         </p>
                         <button
                           className="primary-button"
                           type="button"
-                          disabled={dispatchBusy}
+                          disabled={dispatchBusy || !amrLiveOnline}
+                          title={!amrLiveOnline ? "AMR-01 đang ngoại tuyến" : undefined}
                           onClick={() => handleDispatchAmr(primaryCls)}
                           style={{ width: "100%", justifyContent: "center" }}
                         >

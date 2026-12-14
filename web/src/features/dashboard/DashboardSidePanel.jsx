@@ -11,13 +11,9 @@ import {
   subscribeRealtime,
   subscribeRealtimeStatus,
 } from '../../services/realtime';
+import { TERMINAL_TASK_STATUSES } from '../../shared/taskStatus';
 
 
-const TERMINAL_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
 
 
 export default function DashboardSidePanel({
@@ -255,7 +251,7 @@ export default function DashboardSidePanel({
         {!loading &&
           !error &&
           !importantAlert && (
-            <div className="alert-card alert-card--acknowledged">
+            <div className="alert-card alert-card--clear">
               <p>
                 Hiện không có cảnh báo
                 chưa xử lý.
@@ -617,7 +613,7 @@ function getTaskStats(tasks) {
   const active =
     tasks.filter(
       (task) =>
-        !TERMINAL_STATUSES.has(
+        !TERMINAL_TASK_STATUSES.has(
           task.status
         ) &&
         task.status !== 'WAITING'

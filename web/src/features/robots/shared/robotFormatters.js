@@ -1,8 +1,4 @@
-export const TERMINAL_TASK_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
+import { TERMINAL_TASK_STATUSES } from '../../../shared/taskStatus';
 
 
 export function getActiveTask(robotId, tasks) {
@@ -21,10 +17,10 @@ export function getRobotAccent(robot) {
 
 export function getRobotDescription(type) {
   if (type === 'AMR') {
-    return 'Robot di động tự hành';
+    return 'Robot tự hành (Nav2 / SLAM)';
   }
   if (type === 'LINE') {
-    return 'AGV chạy theo vạch';
+    return 'AGV dò line (ESP32-S3)';
   }
   return type ?? 'Không xác định';
 }

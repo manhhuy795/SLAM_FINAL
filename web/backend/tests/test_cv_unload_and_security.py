@@ -212,10 +212,10 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
                 {"class_name": "cylinder", "confidence_percent": 41.0, "needs_review": True},
             ],
         }
-        cls_name, conf, reason = cv_routes._resolve_dispatch_class(rec)
-        self.assertIsNone(cls_name)
-        self.assertAlmostEqual(conf, 41.0, places=1)
-        self.assertIsNotNone(reason)
+        classes, confs, reason = cv_routes._resolve_dispatch_plan(rec)
+        self.assertEqual(classes, [])
+        self.assertEqual(confs, {})
+        self.assertIn("41.0%", reason)
 
         rec2 = {
             "needs_review": False,
@@ -224,9 +224,10 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
                 {"class_name": "cylinder", "confidence_percent": 52.0, "needs_review": True},
             ],
         }
-        cls_name2, _, reason2 = cv_routes._resolve_dispatch_class(rec2)
-        self.assertIsNone(cls_name2)
-        self.assertIsNotNone(reason2)
+        classes2, confs2, reason2 = cv_routes._resolve_dispatch_plan(rec2)
+        self.assertEqual(classes2, [])
+        self.assertEqual(confs2, {})
+        self.assertIn("52.0%", reason2)
 
     def test_proof_of_unload_gate_rejects_client_bypass_requires_2_frames_and_returns_home(self):
         task_id = self._dispatch_and_arrive_at_rack("cylinder")
@@ -616,6 +617,348 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
         )
         self.assertEqual(batch.status_code, 400, batch.text)
         self.assertEqual(self.client.get("/api/tasks").json(), [])
+
+    def test_wrong_item_removed_at_rack1_locks_and_warns_even_if_tray_emptied(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box"], "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        body = disp.json()
+        # Route from HOME (0,0): DE_DO_2 (rectangular_box) -> DE_DO_1 (cylinder)
+        self.assertEqual(body["predicted_classes"], ["rectangular_box", "cylinder"])
+        task1_id, task2_id = (t["id"] for t in body["tasks"])
+        self._arrive()
+
+        # Case A: Operator took cylinder (wrong item for DE_DO_2) and left rectangular_box on tray
+        only_box_left = {
+            "detected_objects": [
+                {"id": 1, "class_name": "rectangular_box", "confidence_percent": 96.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        }
+        v_wrong_still = self._verify(task1_id, only_box_left)
+        self.assertFalse(v_wrong_still["verified"])
+        self.assertEqual(v_wrong_still["issue_code"], "WRONG_AND_STILL_PRESENT")
+        self.assertEqual(v_wrong_still["missing_classes"], ["cylinder"])
+
+        # Case B: Operator took BOTH items off at DE_DO_2 (empty tray) -> MUST stay locked!
+        empty_tray = {"detected_objects": [], "needs_review": False}
+        v_empty = self._verify(task1_id, empty_tray)
+        self.assertFalse(v_empty["verified"])
+        self.assertEqual(v_empty["issue_code"], "WRONG_ITEM_REMOVED")
+        self.assertEqual(v_empty["missing_classes"], ["cylinder"])
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "ARRIVED_AT_DELIVERY")
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "WAITING")
+
+        # Case C: Operator puts cylinder back on tray (only cylinder remains) -> unlocks & proceeds to DE_DO_1!
+        only_cyl_left = {
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 96.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        }
+        v_ok = self._verify(task1_id, only_cyl_left)
+        self.assertTrue(v_ok["verified"])
+        self.assertTrue(v_ok["dispatched_next"])
+        self.assertEqual(v_ok["next_task"]["id"], task2_id)
+
+    def test_unexpected_swapped_item_on_tray_at_final_rack_blocks_unload(self):
+        task_id = self._dispatch_and_arrive_at_rack("cylinder")
+        swapped_box = {
+            "detected_objects": [
+                {"id": 1, "class_name": "rectangular_box", "confidence_percent": 95.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        }
+        v = self._verify(task_id, swapped_box)
+        self.assertFalse(v["verified"])
+        self.assertEqual(v["issue_code"], "UNEXPECTED_ITEM_ON_TRAY")
+        self.assertEqual(v["unexpected_classes"], ["rectangular_box"])
+        self.assertEqual(self.client.get(f"/api/tasks/{task_id}").json()["status"], "ARRIVED_AT_DELIVERY")
+
+    def test_foreign_object_not_blocked_after_departure_when_confident_and_low_conf_still_blocks(self):
+        task_id = self._dispatch_and_arrive_at_rack("cylinder")
+        low_conf_hand = {
+            "detected_objects": [
+                {"id": 1, "class_name": "unknown", "confidence_percent": 45.0, "needs_review": True}
+            ],
+            "needs_review": True,
+        }
+        v_blur = self._verify(task_id, low_conf_hand)
+        self.assertFalse(v_blur["verified"])
+        self.assertEqual(v_blur["issue_code"], "LOW_CONFIDENCE")
+        self.assertNotIn("vật thể lạ", v_blur["message"].lower())
+
+        non_cargo_shadow = {
+            "detected_objects": [
+                {"id": 1, "class_name": "unknown", "confidence_percent": 90.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        }
+        v_ok = self._verify(task_id, non_cargo_shadow)
+        self.assertTrue(v_ok["verified"])
+        self.assertTrue(v_ok["returned_home"])
+
+    def test_batch_recovers_after_ram_reset_and_override_skips_missing_stop(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box"], "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task1_id, task2_id = (t["id"] for t in disp.json()["tasks"])
+        self._arrive()
+
+        # Simulate backend restart wiping RAM batch queue
+        cv_routes.reset_unload_streaks()
+
+        ctx = self.client.get(f"/api/cv/tasks/{task1_id}/unload-context")
+        self.assertEqual(ctx.status_code, 200, ctx.text)
+        self.assertEqual(ctx.json()["expected_remaining_classes"], ["cylinder"])
+
+        # Operator skips missing cylinder stop and returns HOME
+        ov = self.client.post(
+            f"/api/cv/tasks/{task1_id}/override-unload",
+            json={
+                "action": "skip_missing_and_continue",
+                "missing_classes": ["cylinder"],
+                "auto_return_home": True,
+            },
+        )
+        self.assertEqual(ov.status_code, 200, ov.text)
+        ov_body = ov.json()
+        self.assertTrue(ov_body["verified"])
+        self.assertTrue(ov_body["overridden"])
+        self.assertTrue(ov_body["returned_home"])
+        self.assertFalse(ov_body["dispatched_next"])
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "COMPLETED")
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "CANCELLED")
+
+    def test_external_nav_cancel_unlocks_active_transporting_task(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch",
+            json={"predicted_class": "cylinder", "auto_navigate": True, "require_unload_verification": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task_id = disp.json()["task"]["id"]
+        cmd = self.client.get("/api/ros/navigation/command").json()
+        res = self.client.post(
+            f"/api/ros/navigation/command/{cmd['id']}/status",
+            json={"command_id": cmd["id"], "state": "CANCELLED", "error_message": "RIGHT_WHEEL_STALL"},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+        task = self.client.get(f"/api/tasks/{task_id}").json()
+        self.assertEqual(task["status"], "CANCELLED")
+
+    def test_cancel_batch_cancels_head_and_queued_stops_and_override_rejects_empty_missing(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box"], "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task1_id, task2_id = (t["id"] for t in disp.json()["tasks"])
+        self._arrive()
+
+        # skip_missing_and_continue with empty missing_classes must return 400
+        bad_ov = self.client.post(
+            f"/api/cv/tasks/{task1_id}/override-unload",
+            json={"action": "skip_missing_and_continue", "missing_classes": []},
+        )
+        self.assertEqual(bad_ov.status_code, 400, bad_ov.text)
+
+        # cancel-batch cancels BOTH head stop and queued sibling stop
+        cancel_res = self.client.post(f"/api/cv/tasks/{task1_id}/cancel-batch")
+        self.assertEqual(cancel_res.status_code, 200, cancel_res.text)
+        body = cancel_res.json()
+        self.assertTrue(body["cancelled"])
+        self.assertEqual(len(body["cancelled_queued_tasks"]), 1)
+        self.assertEqual(body["cancelled_queued_tasks"][0]["task_id"], task2_id)
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "CANCELLED")
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "CANCELLED")
+
+    def test_create_task_accepts_arena_rack_and_defaults_pickup_to_home(self):
+        sync = self.client.post("/api/inventory/sync-arena")
+        self.assertEqual(sync.status_code, 200, sync.text)
+        products = self.client.get("/api/products").json()
+        locations = self.client.get("/api/locations").json()
+        cyl_product = next(p for p in products if p["product_code"] == "PRD-CYL")
+        rack1 = next(loc for loc in locations if loc["code"] == "DE_DO_1")
+
+        created = self.client.post(
+            "/api/tasks",
+            json={
+                "product_id": cyl_product["id"],
+                "dropoff_location_id": rack1["id"],
+                "robot_id": 1,
+            },
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        body = created.json()
+        self.assertEqual(body["pickup_location_code"], "HOME")
+        self.assertEqual(body["dropoff_location_code"], "DE_DO_1")
+        self.assertEqual(body["status"], "WAITING")
+
+    def test_pickup_order_at_home_verifies_cargo_blocks_wrong_or_ood_and_dispatches(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/tasks/dispatch-pickup",
+            json={"cargo_class": "cylinder", "pickup_code": "HOME", "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        body = disp.json()
+        self.assertTrue(body["dispatched"])
+        self.assertEqual(body["pickup_code"], "HOME")
+        self.assertEqual(body["task"]["status"], "MOVING_TO_PICKUP")
+        self.assertEqual(body["task"]["pickup_location_code"], "HOME")
+        self.assertEqual(body["task"]["dropoff_location_code"], "DE_DO_1")
+        task_id = body["task"]["id"]
+
+        # Arrive at HOME -> status becomes ARRIVED_AT_PICKUP
+        self._arrive()
+        self.assertEqual(self.client.get(f"/api/tasks/{task_id}").json()["status"], "ARRIVED_AT_PICKUP")
+
+        def verify_pickup_with(rec):
+            with (
+                patch.object(cv_routes, "_fetch_camera_snapshot", return_value=b"fake-jpg"),
+                patch.object(cv_routes, "rotate_jpeg_bytes", side_effect=lambda b, _: b),
+                patch.object(cv_routes, "predict_image", return_value=rec),
+                patch.object(cv_routes, "UNLOAD_CONFIRM_DELAY_SEC", 0.0),
+                patch.object(cv_routes, "_wait_capture_settle", return_value=None),
+            ):
+                res = self.client.post(f"/api/cv/tasks/{task_id}/verify-pickup")
+            self.assertEqual(res.status_code, 200, res.text)
+            return res.json()
+
+        # 1. Empty tray -> stays locked
+        v_empty = verify_pickup_with({"detected_objects": [], "needs_review": False})
+        self.assertFalse(v_empty["verified"])
+        self.assertEqual(v_empty["issue_code"], "EMPTY_TRAY")
+
+        # 2. Foreign object (OOD) -> blocked pre-departure
+        v_ood = verify_pickup_with({
+            "detected_objects": [
+                {"id": 1, "class_name": "unknown", "confidence_percent": 90.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        })
+        self.assertFalse(v_ood["verified"])
+        self.assertEqual(v_ood["issue_code"], "OOD_BLOCKED")
+
+        # 3. Wrong cargo class (box instead of cylinder) -> blocked
+        v_wrong = verify_pickup_with({
+            "detected_objects": [
+                {"id": 1, "class_name": "rectangular_box", "confidence_percent": 95.0, "needs_review": False}
+            ],
+            "needs_review": False,
+        })
+        self.assertFalse(v_wrong["verified"])
+        self.assertEqual(v_wrong["issue_code"], "WRONG_ITEM_PLACED")
+
+        # 4. Extra cargo item alongside cylinder -> blocked
+        v_extra = verify_pickup_with({
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 96.0, "needs_review": False},
+                {"id": 2, "class_name": "rectangular_box", "confidence_percent": 94.0, "needs_review": False},
+            ],
+            "needs_review": False,
+        })
+        self.assertFalse(v_extra["verified"])
+        self.assertEqual(v_extra["issue_code"], "EXTRA_ITEM_PLACED")
+        self.assertEqual(self.client.get(f"/api/tasks/{task_id}").json()["status"], "ARRIVED_AT_PICKUP")
+
+        # 5. Exact ordered item (cylinder only) -> 2-frame pass -> dispatches to DE_DO_1!
+        v_ok = verify_pickup_with({
+            "detected_objects": [
+                {"id": 1, "class_name": "cylinder", "confidence_percent": 97.5, "needs_review": False}
+            ],
+            "needs_review": False,
+        })
+        self.assertTrue(v_ok["verified"])
+        self.assertTrue(v_ok["dispatched_delivery"])
+        self.assertEqual(v_ok["task"]["status"], "TRANSPORTING")
+
+        # Next Nav2 command should target DE_DO_1 with stage DELIVERY
+        nav_status = self.client.get("/api/ros/navigation/status").json()
+        self.assertEqual(nav_status["goal"]["location"]["code"], "DE_DO_1")
+        self.assertEqual(nav_status["goal"]["task"]["stage"], "DELIVERY")
+        cmd = self.client.get("/api/ros/navigation/command").json()
+        self.assertIsNotNone(cmd)
+        self.assertEqual(cmd["command"], "NAVIGATE_TO_POSE")
+
+    def test_override_pickup_starts_delivery_from_arrived_at_pickup(self):
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/tasks/dispatch-pickup",
+            json={"cargo_class": "triangular_prism", "pickup_code": "HOME", "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task_id = disp.json()["task"]["id"]
+        self._arrive()
+
+        ov = self.client.post(
+            f"/api/cv/tasks/{task_id}/override-pickup",
+            json={"require_unload_verification": True, "reason": "manual check"},
+        )
+        self.assertEqual(ov.status_code, 200, ov.text)
+        body = ov.json()
+        self.assertTrue(body["verified"])
+        self.assertTrue(body["overridden"])
+        self.assertTrue(body["dispatched_delivery"])
+        self.assertEqual(body["task"]["status"], "TRANSPORTING")
+
+    def test_cancel_endpoint_cancels_unassigned_waiting_and_batch_siblings(self):
+        sync = self.client.post("/api/inventory/sync-arena")
+        self.assertEqual(sync.status_code, 200, sync.text)
+        products = self.client.get("/api/products").json()
+        locations = self.client.get("/api/locations").json()
+        cyl_product = next(p for p in products if p["product_code"] == "PRD-CYL")
+        rack1 = next(loc for loc in locations if loc["code"] == "DE_DO_1")
+
+        # 1. Unassigned WAITING task can be cancelled via PATCH /api/tasks/{id}/cancel
+        unassigned = self.client.post(
+            "/api/tasks",
+            json={"product_id": cyl_product["id"], "dropoff_location_id": rack1["id"], "robot_id": None},
+        )
+        self.assertEqual(unassigned.status_code, 201, unassigned.text)
+        uid = unassigned.json()["id"]
+        c_res = self.client.patch(f"/api/tasks/{uid}/cancel")
+        self.assertEqual(c_res.status_code, 200, c_res.text)
+        self.assertEqual(c_res.json()["status"], "CANCELLED")
+
+        # 2. Cancelling head of multi-rack batch via PATCH /api/tasks/{id}/cancel also cancels sibling
+        self._bring_nav2_online()
+        disp = self.client.post(
+            "/api/cv/dispatch-batch",
+            json={"predicted_classes": ["cylinder", "rectangular_box"], "auto_navigate": True},
+        )
+        self.assertEqual(disp.status_code, 201, disp.text)
+        task1_id, task2_id = (t["id"] for t in disp.json()["tasks"])
+        c_batch = self.client.patch(f"/api/tasks/{task1_id}/cancel")
+        self.assertEqual(c_batch.status_code, 200, c_batch.text)
+        self.assertEqual(self.client.get(f"/api/tasks/{task1_id}").json()["status"], "CANCELLED")
+        self.assertEqual(self.client.get(f"/api/tasks/{task2_id}").json()["status"], "CANCELLED")
+
+    def test_unload_verification_broadcasts_full_inventory_snapshot(self):
+        captured = []
+        orig_qb = cv_routes.queue_broadcast
+
+        def spy_qb(bg, event_type, payload):
+            if event_type == "INVENTORY_UPDATED":
+                captured.append(payload)
+            return orig_qb(bg, event_type, payload)
+
+        task_id = self._dispatch_and_arrive_at_rack("cylinder")
+        with patch.object(cv_routes, "queue_broadcast", side_effect=spy_qb):
+            v = self._verify(task_id, {"detected_objects": [], "needs_review": False})
+        self.assertTrue(v["verified"])
+        self.assertEqual(len(captured), 1)
+        self.assertIsInstance(captured[0].get("racks"), list)
+        self.assertIn("total_stock", captured[0])
+        self.assertEqual(captured[0]["total_stock"], 1)
 
 
 if __name__ == "__main__":

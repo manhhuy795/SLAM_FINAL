@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   BellRing,
   Bot,
   Boxes,
@@ -33,6 +34,7 @@ export const navGroups = [
     label: 'Robot',
     items: [
       { id: 'robots', label: 'Đội robot', icon: Bot },
+      { id: 'fleet', label: 'Điều phối 2 Robot', icon: ArrowLeftRight },
       { id: 'navigation', label: 'Điều hướng & kiểm thử', icon: Navigation },
       { id: 'ai-testing', label: 'Nhận diện hàng hóa', icon: ScanSearch },
     ],

@@ -135,7 +135,8 @@ button:not(:disabled):hover { filter: none; }
 .mobile-menu-button { border-radius: var(--radius); border-color: var(--line-strong); }
 
 /* ---------- sidebar ---------- */
-.sidebar { width: 236px; background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; }
+/* Full-height column; .app-body already starts under the header, so no top offset here. */
+.sidebar { width: 236px; background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; align-self: stretch; }
 .sidebar-nav { padding: 12px 10px 20px; gap: 0; }
 .sidebar-group + .sidebar-group { margin-top: 14px; }
 .sidebar-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
@@ -163,7 +164,6 @@ button:not(:disabled):hover { filter: none; }
 .dashboard-main-column, .dashboard-side-column { gap: 16px; }
 
 .page-heading { align-items: flex-end; gap: 16px; padding-bottom: 4px; }
-.page-eyebrow { display: none !important; }
 .page-heading h1 { font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--ink); }
 .page-heading p { margin-top: 4px; max-width: 72ch; font-size: 14px; color: var(--ink-2); }
 .page-heading-actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -213,14 +213,15 @@ button:not(:disabled):hover { filter: none; }
 .text-link { color: var(--brand-ink); font-size: 13px; font-weight: 600; }
 .text-link:hover { color: var(--brand-ink-hover); }
 
-input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']), select, textarea {
+/* search boxes draw the border on their wrapper (.tasks-search), so their bare input is left out */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(.tasks-search input), select, textarea {
   border-radius: var(--radius);
   border: 1px solid var(--line-strong);
   background: var(--surface);
   color: var(--ink);
   font-size: 14px;
 }
-input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']), select { min-height: 34px; padding: 0 10px; }
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not(.tasks-search input), select { min-height: 34px; padding: 0 10px; }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--brand); outline-offset: 0; border-color: var(--brand); }
 
 /* ---------- state badges: pill = state, never an action ---------- */
@@ -301,6 +302,11 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
   .navigation-layout { grid-template-columns: 1fr; }
   .navigation-map { position: static; }
 }
+/* 901–1180px: the page body scrolls (responsive.css), so pin the menu inside the tall column */
+@media (min-width: 901px) and (max-width: 1180px) {
+  .sidebar { overflow: visible; }
+  .sidebar-nav { position: sticky; top: 0; }
+}
 @media (max-width: 1100px) {
   .dashboard-grid { grid-template-columns: 1fr; }
   .operator-copy { display: none; }
@@ -317,7 +323,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 
 /* mobile drawer sits under the 56px header (responsive.css assumed 48/52px) */
 @media (max-width: 900px) {
-  .sidebar { top: 56px; bottom: 0; box-shadow: 8px 0 24px rgba(23, 32, 43, .12); }
+  /* the desktop rule above makes the sidebar sticky; off-canvas it must leave the flow */
+  .sidebar { position: fixed; top: 56px; bottom: 0; max-height: none; box-shadow: none; }
+  .sidebar--open { box-shadow: 8px 0 24px rgba(23, 32, 43, .12); }
   .sidebar-backdrop { inset: 56px 0 0; background: rgba(23, 32, 43, .45); }
   .safe-stop-button { width: auto; padding: 0 12px; }
 }
@@ -383,6 +391,19 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .toggle-button:hover { color: var(--ink); background: var(--surface-muted); }
 .toggle-button[aria-pressed='true'] { background: var(--brand-tint); border-color: #ffb877; color: var(--brand-ink); font-weight: 600; }
 .map-toolbar .secondary-button { min-height: 32px; font-size: 13px; font-weight: 500; }
+/* ROS status chips on the left, map actions on the right, one row while it fits */
+.map-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+.map-status-row .slam-status-strip { flex: 1 1 360px; min-width: 0; margin: 0; }
+.map-status-row .secondary-button { min-height: 32px; font-size: 13px; font-weight: 500; }
+.map-panel > .map-key { margin: 0 0 10px; }
+.map-toolbar-label { font-size: 12px; color: var(--ink-2); }
+
+.agv-alignment-panel { margin-bottom: 10px; padding: 10px 12px; background: var(--surface-muted); border: 1px solid var(--line); border-radius: var(--radius); }
+.agv-alignment-panel p { margin: 5px 0 0; font-size: 12px; color: var(--ink-2); }
+.agv-alignment-panel .agv-alignment-ok { color: var(--ok); }
+.agv-alignment-anchors { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 8px; }
+.agv-alignment-anchors label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--ink-2); }
+.agv-alignment-anchors input { width: 75px; }
 .map-canvas, .slam-map-canvas { border-radius: var(--radius); overflow: hidden; }
 
 /* ---------- navigation panel ---------- */
@@ -463,6 +484,14 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
 .task-route-cell { display: flex; flex-wrap: wrap; gap: 2px 6px; white-space: normal; max-width: 320px; color: var(--ink-2); }
 .tasks-search input { min-height: 36px; }
 .task-detail-panel { padding: 16px; }
+/* right column before a task is picked; stacked layouts (≤1200px) just drop it */
+.task-detail-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  min-height: 220px; align-self: start; text-align: center; color: var(--ink-3);
+}
+.task-detail-empty strong { font-size: 14px; color: var(--ink); }
+.task-detail-empty span { max-width: 260px; font-size: 13px; }
+@media (max-width: 1200px) { .task-detail-empty { display: none; } }
 .task-detail-header span:first-child { font-size: 13px; color: var(--ink-2); }
 .task-detail-header h2 { font-size: 20px; font-weight: 700; }
 .task-detail-row { padding: 8px 0; gap: 12px; }
@@ -487,3 +516,142 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px
   }
   .safe-stop-button { position: relative; width: 40px; padding: 0; }
 }
+
+/* ---------- fleet coordination page: live map left, two-robot controls right ---------- */
+.fleet-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(400px, 480px);
+  gap: 16px;
+  align-items: start;
+}
+.fleet-layout-map, .fleet-layout-controls { min-width: 0; }
+.fleet-layout-map { position: sticky; top: 0; }
+.fleet-panel-stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fleet-muted { margin: 0; color: var(--ink-3); font-size: 13px; }
+
+.fleet-status { border-radius: var(--radius-l); border: 1px solid var(--line); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.fleet-status--ok { background: var(--ok-tint); border-color: #b7dfc5; color: var(--ok); }
+.fleet-status--warning { background: var(--warn-tint); border-color: #f1d29c; color: var(--warn); }
+.fleet-status--danger { background: var(--bad-tint); border-color: #eeb0b0; color: var(--bad); }
+.fleet-status-main { display: flex; align-items: center; gap: 10px; }
+.fleet-status-main > div { flex: 1; min-width: 0; }
+.fleet-status-label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.fleet-status-distance { font-size: 22px; font-weight: 700; color: var(--ink); line-height: 1.1; }
+.fleet-status-text { margin: 0; font-size: 13px; font-weight: 600; }
+.fleet-estop-button {
+  flex: 0 0 auto; min-height: 40px; padding: 0 14px;
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: var(--radius); border: 1px solid #a51d1d;
+  background: var(--bad); color: #fff; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.fleet-estop-button:hover:not(:disabled) { background: #a51d1d; }
+.fleet-estop-button:disabled { background: var(--surface-muted); border-color: var(--line-strong); color: var(--ink-3); cursor: not-allowed; }
+
+.fleet-locks { display: flex; flex-wrap: wrap; gap: 6px; }
+.fleet-lock {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 8px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--line); color: var(--ink-2);
+  font-size: 12px; font-weight: 600;
+}
+.fleet-lock small { font-size: 11px; font-weight: 500; color: var(--ink-3); }
+.fleet-lock--held { background: var(--warn-tint); border-color: #f1d29c; color: var(--warn); }
+.fleet-lock--held small { color: var(--warn); }
+
+.fleet-feedback { padding: 8px 12px; border-radius: var(--radius); font-size: 13px; border: 1px solid var(--line); }
+.fleet-feedback--ok { background: var(--ok-tint); color: var(--ok); border-color: #b7dfc5; }
+.fleet-feedback--warning { background: var(--warn-tint); color: var(--warn); border-color: #f1d29c; }
+.fleet-feedback--danger { background: var(--bad-tint); color: var(--bad); border-color: #eeb0b0; }
+
+.fleet-queue h3, .fleet-robot-header h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--ink); }
+.fleet-queue { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; }
+.fleet-queue ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.fleet-queue-item { display: flex; flex-wrap: wrap; gap: 2px 8px; padding: 6px 10px; border-radius: var(--radius); font-size: 13px; border-left: 3px solid var(--line-strong); background: var(--surface-muted); }
+.fleet-queue-item span { color: var(--ink-2); }
+.fleet-queue-item--warning { border-left-color: var(--warn); background: var(--warn-tint); }
+.fleet-queue-item--info { border-left-color: var(--info); background: var(--info-tint); }
+
+.fleet-robot-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 4px solid var(--line-strong); }
+.fleet-robot-card--amr { border-left-color: var(--brand); }
+.fleet-robot-card--agv { border-left-color: var(--ok); }
+.fleet-robot-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fleet-robot-header h3 { display: inline-flex; align-items: center; gap: 6px; }
+.fleet-robot-header h3 small { font-size: 12px; font-weight: 500; color: var(--ink-3); }
+.fleet-robot-facts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+.fleet-robot-facts div { min-width: 0; }
+.fleet-robot-facts dt { font-size: 12px; color: var(--ink-3); }
+.fleet-robot-facts dd { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+
+.fleet-controls { display: flex; flex-direction: column; gap: 8px; }
+.fleet-stations { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.fleet-station-button {
+  min-height: 44px; padding: 4px 2px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  border-radius: var(--radius); border: 1px solid var(--line-strong); background: var(--surface);
+  color: var(--ink); font-family: var(--font-mono); font-size: 12px; font-weight: 600; cursor: pointer;
+  min-width: 0;
+}
+.fleet-station-button span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fleet-station-button small { font-family: var(--font-sans, inherit); font-size: 10px; font-weight: 500; line-height: 1.1; }
+.fleet-station-button:hover:not(:disabled) { background: var(--surface-muted); border-color: var(--ink-3); }
+.fleet-station-button:disabled { color: var(--ink-3); background: var(--surface-muted); cursor: not-allowed; }
+.fleet-station-button--current { border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
+.fleet-station-button--current small { color: var(--ok); }
+.fleet-station-button--target { background: var(--brand-tint); border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); }
+.fleet-station-button--target small { color: var(--brand-ink); }
+.fleet-station-button--queued { border-style: dashed; border-color: var(--warn); }
+.fleet-station-button--queued small { color: var(--warn); }
+.fleet-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.fleet-actions button { min-height: 34px; padding: 0 10px; font-size: 13px; }
+
+.fleet-tech { border: 1px solid var(--line); border-radius: var(--radius-l); background: var(--surface); padding: 8px 14px; font-size: 13px; }
+.fleet-tech summary, .agv-advanced summary { cursor: pointer; color: var(--ink-2); font-weight: 600; }
+.fleet-tech dl { margin: 8px 0 4px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.fleet-tech dt { color: var(--ink-3); font-size: 12px; }
+.fleet-tech dd { margin: 0; overflow-wrap: anywhere; }
+
+/* LINE-01 overview: quick controls first, legacy mission config folded away */
+.agv-quick-section { display: flex; flex-direction: column; gap: 10px; margin: 0 0 16px; padding-top: 4px; border-top: 0; }
+.agv-quick-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.agv-quick-header h3 { margin: 0; }
+.agv-quick-header p { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); }
+.agv-quick-section .fleet-stations { max-width: 640px; }
+.agv-advanced { border: 1px solid var(--line); border-radius: var(--radius-l); padding: 10px 14px; background: var(--surface-muted); }
+.agv-advanced[open] summary { margin-bottom: 10px; }
+
+/* values wrap instead of being cut off with "…" (1024–1440 px) */
+.robot-kpi strong, .robot-info-card strong { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+
+/* dashboard robot cards: shortcuts row */
+.robot-card-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding-top: 10px; }
+.robot-card-actions .text-link { margin-left: auto; background: none; border: 0; padding: 0; cursor: pointer; }
+.robot-card-action {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 10px;
+  border-radius: var(--radius); border: 1px solid var(--line-strong); background: var(--surface);
+  color: var(--ink); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.robot-card-action:hover { background: var(--surface-muted); }
+
+.robot-detail-header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.robot-detail-header-actions .secondary-button { min-height: 32px; font-size: 13px; }
+
+@media (max-width: 1280px) {
+  .fleet-layout { grid-template-columns: minmax(0, 1fr) minmax(360px, 420px); }
+}
+@media (max-width: 1180px) {
+  .fleet-layout { grid-template-columns: 1fr; }
+  .fleet-layout-map { position: static; }
+  .fleet-panel-stack { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fleet-panel-stack > .fleet-status,
+  .fleet-panel-stack > .fleet-feedback,
+  .fleet-panel-stack > .fleet-queue,
+  .fleet-panel-stack > .fleet-tech { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  .fleet-panel-stack { display: flex; }
+  .fleet-status-main { flex-wrap: wrap; }
+}
+@media (max-width: 1200px) {
+  .robot-tab { padding: 10px 9px; font-size: 13px; }
+}
+.robot-list-copy strong, .robot-list-copy span { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }

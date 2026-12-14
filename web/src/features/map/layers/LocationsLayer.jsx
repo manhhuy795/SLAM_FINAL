@@ -1,32 +1,41 @@
 import { toSvgX, toSvgY } from './fallbackCoordinates';
 
-export default function LocationsLayer({ locations, activeTasks }) {
+export default function LocationsLayer({ locations, activeTasks, bounds = null }) {
   return locations.map((location) => (
-    <MapLocation key={location.id} location={location} task={findTaskAtLocation(location.id, activeTasks)} />
+    <MapLocation
+      key={location.id}
+      location={location}
+      bounds={bounds}
+      task={findTaskAtLocation(location.id, activeTasks)}
+    />
   ));
 }
 
 function MapLocation({
   location,
+  bounds = null,
   task,
 }) {
-  const x = toSvgX(location.x);
-  const y = toSvgY(location.y);
+  const x = toSvgX(location.x, bounds);
+  const y = toSvgY(location.y, bounds);
 
   const config =
     getLocationConfig(
       location.location_type
     );
 
+  const shortName = location.name && location.name.length > 22
+    ? `${location.name.slice(0, 21)}…`
+    : location.name;
 
   const width =
     location.location_type === 'RACK'
-      ? 72
-      : 92;
+      ? 112
+      : 108;
 
   const height =
     location.location_type === 'RACK'
-      ? 34
+      ? 36
       : 42;
 
 
@@ -48,6 +57,7 @@ function MapLocation({
       <rect
         width={width}
         height={height}
+        rx="4"
         fill="#0E1014"
         stroke={
           task
@@ -71,19 +81,19 @@ function MapLocation({
         fontWeight="700"
         dominantBaseline="hanging"
       >
-        {location.name}
+        {shortName}
       </text>
 
 
       <text
         x="7"
-        y="20"
+        y="21"
         fill="#94A3B8"
         fontFamily="JetBrains Mono, monospace"
         fontSize="6.3"
         dominantBaseline="hanging"
       >
-        {location.code}
+        {location.code} ({Number(location.x).toFixed(2)}, {Number(location.y).toFixed(2)})
       </text>
 
 

@@ -177,10 +177,6 @@ export default function Alerts({ operatorId }) {
     <div className="page-shell">
       <div className="page-heading">
         <div>
-          <span className="page-eyebrow">
-            WRMS / CẢNH BÁO
-          </span>
-
           <h1>Quản lý cảnh báo</h1>
 
           <p>

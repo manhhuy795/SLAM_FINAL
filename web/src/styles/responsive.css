@@ -1,10 +1,8 @@
 /* Responsive behavior is intentionally separated from the core UI CSS. */
 
 @media (max-width: 1500px) {
-  .quick-metrics { gap: 8px; }
-  .metric-item span:first-child { display: none; }
   .brand-subtitle { display: none; }
-  .brand-divider { display: none; }
+
   .dashboard-grid { grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); }
 }
 
@@ -18,17 +16,14 @@
   }
   .dashboard-main-column,
   .dashboard-side-column { overflow: visible; }
-  .recent-events-panel,
   .map-panel { min-height: 360px; }
-  .quick-metrics { display: none; }
+
   .operator-copy { display: none; }
 }
 
 @media (max-width: 900px) {
   .top-header { padding: 0 10px; gap: 10px; }
   .mobile-menu-button { display: inline-grid; place-items: center; }
-  .header-separator,
-  .system-badge,
   .time-chip,
   .operator-block { display: none; }
   .header-actions { margin-left: auto; }
@@ -77,7 +72,6 @@
   .robot-kpis { grid-template-columns: 1fr 1fr; }
   .robot-kpi:last-child { grid-column: 1 / -1; }
   .robot-card-footer { align-items: flex-start; flex-direction: column; }
-  .robot-route { text-align: left; }
   .section-caption,
   .section-meta { display: none; }
   .section-title-group h2 { white-space: normal; }
@@ -92,12 +86,9 @@
   .latest-task-row { align-items: flex-start; flex-direction: column; }
   .primary-button { width: 100%; }
   .summary-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .app-footer { height: auto; min-height: 24px; padding: 6px 10px; flex-wrap: wrap; }
-  .footer-right { display: none; }
 }
 
 @media (max-width: 420px) {
-  .brand-title-row { white-space: normal; }
   .brand-title { line-height: 1.1; }
   .robot-card-header { align-items: flex-start; }
   .robot-name-row { flex-wrap: wrap; }
@@ -202,8 +193,7 @@
     flex: 0 0 auto;
   }
 
-  .robot-overview-grid,
-  .sensor-grid {
+  .robot-overview-grid {
     grid-template-columns: 1fr;
   }
 

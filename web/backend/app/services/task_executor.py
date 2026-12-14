@@ -98,6 +98,47 @@ class TaskExecutor:
             self._commit(db, task, [event], navigation_status)
             return navigation_status, [event]
 
+    def confirm_verified_pickup_and_start_delivery(
+        self,
+        db,
+        task,
+        message: str,
+        require_unload_verification: bool = True,
+    ):
+        """Confirm pickup at ARRIVED_AT_PICKUP via AI vision and immediately dispatch to dropoff rack."""
+        with self._lock:
+            db.refresh(task)
+            if task.status != "ARRIVED_AT_PICKUP":
+                raise TaskExecutorError(
+                    "Task must be in ARRIVED_AT_PICKUP status for pickup verification"
+                )
+
+            delivery = self._validate_task(db, task, "DELIVERY")
+            self._ensure_robot_available(db, task)
+            stage = "DELIVERY" if require_unload_verification else "DIRECT_DELIVERY"
+            navigation_status = self._create_goal(task, delivery, stage)
+
+            task.status = "TRANSPORTING"
+            task.progress = 60
+            task.is_paused = False
+            task.cancel_requested = False
+            task.fail_reason = None
+            task.updated_at = datetime.utcnow()
+            events = [
+                add_event(
+                    db=db,
+                    event_type="PICKUP_VERIFIED",
+                    source="CV_PICKUP_VERIFY",
+                    message=message,
+                    robot_id=task.robot_id,
+                    task_id=task.id,
+                ),
+                self._status_event(db, task, "ARRIVED_AT_PICKUP", "PICKUP_CONFIRMED"),
+                self._status_event(db, task, "PICKUP_CONFIRMED", "TRANSPORTING"),
+            ]
+            self._commit(db, task, events, navigation_status)
+            return navigation_status, events
+
     def complete_verified_unload(self, db, task, message: str):
         """Complete an ARRIVED_AT_DELIVERY task after AI vision confirms unload at the target rack."""
         with self._lock:
@@ -313,6 +354,13 @@ class TaskExecutor:
                 old_status = task.status
                 task.status = "FAILED"
                 task.fail_reason = self._failure_reason(status)
+                task.updated_at = datetime.utcnow()
+                events.append(self._status_event(db, task, old_status, task.status))
+            elif state in {"CANCELLED", "CANCELED"}:
+                old_status = task.status
+                task.status = "CANCELLED"
+                task.fail_reason = self._failure_reason(status) or "Navigation cancelled"
+                task.cancel_requested = False
                 task.updated_at = datetime.utcnow()
                 events.append(self._status_event(db, task, old_status, task.status))
             else:

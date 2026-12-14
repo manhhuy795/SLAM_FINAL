@@ -1,24 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import {
+  getRobots,
   getTasks,
   pauseTask,
   resumeTask,
   cancelTask,
   createTaskProof,
   startTask,
+  verifyTaskPickup,
+  verifyTaskUnload,
 } from '../../services/api';
 import {
   subscribeRealtime,
   subscribeRealtimeStatus,
 } from '../../services/realtime';
+import { TERMINAL_TASK_STATUSES } from '../../shared/taskStatus';
 
 
-const TERMINAL_STATUSES = new Set([
-  'COMPLETED',
-  'FAILED',
-  'CANCELLED',
-]);
 
 
 const TASK_STAGE_MAP = {
@@ -72,8 +71,13 @@ const TASK_STAGE_MAP = {
 };
 
 
-export default function ActiveTasks({ operatorId }) {
+export default function ActiveTasks({
+  operatorId,
+  amrLiveOnline = false,
+  onOpenCamera = null,
+}) {
   const [tasks, setTasks] = useState([]);
+  const [robots, setRobots] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -82,9 +86,13 @@ export default function ActiveTasks({ operatorId }) {
 
   const loadTasks = useCallback(async () => {
     try {
-      const data = await getTasks();
+      const [data, robotData] = await Promise.all([
+        getTasks(),
+        getRobots().catch(() => []),
+      ]);
 
       setTasks(data);
+      if (Array.isArray(robotData)) setRobots(robotData);
       setError(null);
     } catch (err) {
       console.error(
@@ -103,6 +111,15 @@ export default function ActiveTasks({ operatorId }) {
     loadTasks();
 
     const unsubscribe = subscribeRealtime((message) => {
+      if (message.type === 'ROBOT_STATUS_UPDATED' && message.data) {
+        setRobots((current) => {
+          const exists = current.some((robot) => robot.id === message.data.id);
+          return exists
+            ? current.map((robot) => (robot.id === message.data.id ? message.data : robot))
+            : [...current, message.data];
+        });
+        return;
+      }
       if (message.type !== 'TASK_UPDATED') {
         return;
       }
@@ -245,9 +262,39 @@ export default function ActiveTasks({ operatorId }) {
   }
 
 
+  async function handleAiVerify(task, stage) {
+    try {
+      setActionTaskId(task.id);
+      const form = new FormData();
+      if (stage === 'PICKUP') {
+        form.append('require_unload_verification', 'true');
+        const res = await verifyTaskPickup(task.id, form);
+        if (res?.message) window.alert(res.message);
+      } else {
+        form.append('auto_return_home', 'true');
+        const res = await verifyTaskUnload(task.id, form);
+        if (res?.message) window.alert(res.message);
+      }
+      await loadTasks();
+    } catch (err) {
+      console.error(err);
+      window.alert(`Không thể quét xác minh AI: ${err.message}`);
+    } finally {
+      setActionTaskId(null);
+    }
+  }
+
   const activeTasks = tasks.filter(
     (task) =>
-      !TERMINAL_STATUSES.has(task.status)
+      !TERMINAL_TASK_STATUSES.has(task.status)
+  );
+  const runningTasksCount = activeTasks.filter((task) => task.status !== 'WAITING').length;
+  const waitingTasksCount = activeTasks.filter((task) => task.status === 'WAITING').length;
+  const robotById = new Map(robots.map((r) => [r.id, r]));
+  const isRobotOnline = (r) => (
+    r.robot_type === 'AMR'
+      ? (amrLiveOnline || Boolean(r.status?.online))
+      : Boolean(r.status?.online)
   );
 
 
@@ -260,7 +307,9 @@ export default function ActiveTasks({ operatorId }) {
           <h2>Nhiệm vụ đang chạy</h2>
 
           <span className="section-meta section-meta--green">
-            [{activeTasks.length} Đang thực hiện]
+            {waitingTasksCount > 0
+              ? `${runningTasksCount} đang thực hiện · ${waitingTasksCount} đang chờ`
+              : `${runningTasksCount} đang thực hiện`}
           </span>
         </div>
 
@@ -276,7 +325,7 @@ export default function ActiveTasks({ operatorId }) {
             <tr>
               <th>ID</th>
               <th>Sản phẩm</th>
-              <th>ROBOT</th>
+              <th>Robot</th>
               <th>Điểm lấy hàng</th>
               <th>Điểm đến</th>
               <th>Trạng thái</th>
@@ -407,17 +456,29 @@ export default function ActiveTasks({ operatorId }) {
                     <td className="text-right">
                       <div className="task-actions">
                         {task.status === 'WAITING' ? (
-                          <button
-                            className="primary-button"
-                            type="button"
-                            disabled={
-                              isProcessing ||
-                              task.robot_id === null
-                            }
-                            onClick={() => handleStart(task)}
-                          >
-                            {isProcessing ? '...' : 'START'}
-                          </button>
+                          (() => {
+                            const assignedRobot = task.robot_id !== null ? robotById.get(task.robot_id) : null;
+                            const assignedOffline = Boolean(assignedRobot && !isRobotOnline(assignedRobot));
+                            return (
+                              <button
+                                className="primary-button"
+                                type="button"
+                                disabled={
+                                  isProcessing ||
+                                  task.robot_id === null ||
+                                  assignedOffline
+                                }
+                                title={
+                                  task.robot_id === null
+                                    ? 'Chưa gán robot cho nhiệm vụ'
+                                    : (assignedOffline ? `${task.robot_code || 'Robot'} đang ngoại tuyến` : 'Bắt đầu nhiệm vụ')
+                                }
+                                onClick={() => handleStart(task)}
+                              >
+                                {isProcessing ? '...' : 'START'}
+                              </button>
+                            );
+                          })()
                         ) : task.status === 'MOVING_TO_PICKUP' ||
                             task.status === 'TRANSPORTING' ? (
                           <button
@@ -438,23 +499,79 @@ export default function ActiveTasks({ operatorId }) {
                                 : 'Dừng'}
                           </button>
                         ) : task.status === 'ARRIVED_AT_PICKUP' ? (
-                          <button
-                            className="primary-button"
-                            type="button"
-                            disabled={isProcessing || operatorId === null}
-                            onClick={() => handleConfirm(task, 'PICKUP')}
-                          >
-                            Xác nhận lấy hàng
-                          </button>
+                          (() => {
+                            const assignedRobot = task.robot_id !== null ? robotById.get(task.robot_id) : null;
+                            if (assignedRobot?.robot_type === 'LINE') {
+                              return (
+                                <button
+                                  className="primary-button"
+                                  type="button"
+                                  disabled={isProcessing || operatorId === null}
+                                  onClick={() => handleConfirm(task, 'PICKUP')}
+                                >
+                                  Xác nhận lấy hàng
+                                </button>
+                              );
+                            }
+                            return (
+                              <>
+                                <button
+                                  className="primary-button"
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => handleAiVerify(task, 'PICKUP')}
+                                >
+                                  {isProcessing ? '...' : 'Quét AI nhận hàng'}
+                                </button>
+                                {onOpenCamera && (
+                                  <button
+                                    className="secondary-button"
+                                    type="button"
+                                    onClick={() => onOpenCamera(task.robot_code)}
+                                  >
+                                    Camera AI
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()
                         ) : task.status === 'ARRIVED_AT_DELIVERY' ? (
-                          <button
-                            className="primary-button"
-                            type="button"
-                            disabled={isProcessing || operatorId === null}
-                            onClick={() => handleConfirm(task, 'DELIVERY')}
-                          >
-                            Xác nhận giao hàng
-                          </button>
+                          (() => {
+                            const assignedRobot = task.robot_id !== null ? robotById.get(task.robot_id) : null;
+                            if (assignedRobot?.robot_type === 'LINE') {
+                              return (
+                                <button
+                                  className="primary-button"
+                                  type="button"
+                                  disabled={isProcessing || operatorId === null}
+                                  onClick={() => handleConfirm(task, 'DELIVERY')}
+                                >
+                                  Xác nhận giao hàng
+                                </button>
+                              );
+                            }
+                            return (
+                              <>
+                                <button
+                                  className="primary-button"
+                                  type="button"
+                                  disabled={isProcessing}
+                                  onClick={() => handleAiVerify(task, 'DELIVERY')}
+                                >
+                                  {isProcessing ? '...' : 'Quét AI dỡ hàng'}
+                                </button>
+                                {onOpenCamera && (
+                                  <button
+                                    className="secondary-button"
+                                    type="button"
+                                    onClick={() => onOpenCamera(task.robot_code)}
+                                  >
+                                    Camera AI
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()
                         ) : null}
 
 

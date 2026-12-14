@@ -158,9 +158,6 @@ export default function History() {
     <div className="page-shell">
       <div className="page-heading">
         <div>
-          <span className="page-eyebrow">
-            WRMS / LỊCH SỬ
-          </span>
           <h1>Lịch sử vận hành</h1>
           <p>
             Tra cứu nhiệm vụ, cảnh báo và sự kiện vận hành của hệ thống.
