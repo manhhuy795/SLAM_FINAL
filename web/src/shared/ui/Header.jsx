@@ -173,12 +173,12 @@ export default function Header({
         <div className="header-status" aria-label="Trạng thái hệ thống">
           <span className={`status-pill ${backendOnline ? 'status-pill--ok' : 'status-pill--off'}`}>
             <span className="status-dot" aria-hidden="true" />
-            {backendOnline ? 'Máy chủ đã kết nối' : 'Mất kết nối máy chủ'}
+            {backendOnline ? 'Máy chủ' : 'Mất kết nối máy chủ'}
           </span>
 
           <span className={`status-pill ${robotsOnline > 0 ? 'status-pill--ok' : 'status-pill--idle'}`}>
             <Bot size={14} aria-hidden="true" />
-            {robotsOnline}/{robotsTotal} robot trực tuyến
+            {robotsOnline}/{robotsTotal} robot
           </span>
 
           <button
@@ -187,7 +187,7 @@ export default function Header({
             onClick={() => onNavigate?.('alerts')}
           >
             <BellRing size={14} aria-hidden="true" />
-            {alertCount > 0 ? `${alertCount} cảnh báo cần xử lý` : 'Không có cảnh báo'}
+            {alertCount > 0 ? `${alertCount} cảnh báo` : 'Không có cảnh báo'}
           </button>
         </div>
 
@@ -218,6 +218,13 @@ export default function Header({
         </div>
       </header>
 
+      {backendOnline === false && (
+        <div className="connection-banner" role="alert">
+          <span className="status-dot" aria-hidden="true" />
+          Mất kết nối máy chủ — số liệu trên màn hình có thể đã cũ. Đang thử kết nối lại…
+        </div>
+      )}
+
 
       {safeStopOpen && (
         <div
@@ -225,6 +232,7 @@ export default function Header({
           role="dialog"
           aria-modal="true"
           aria-labelledby="safe-stop-title"
+          onKeyDown={(event) => { if (event.key === 'Escape') setSafeStopOpen(false); }}
         >
           <div className="safe-stop-modal">
             <div className="modal-header">
@@ -281,6 +289,7 @@ export default function Header({
               <button
                 className="danger-button modal-button"
                 type="button"
+                autoFocus
                 disabled={
                   safeStopState === 'SENDING'
                   || safeStopState === 'PENDING'

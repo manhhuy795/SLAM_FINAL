@@ -20,6 +20,7 @@ from app.schemas.ros import (
 )
 from app.services.fleet_coordinator import fleet_coordinator
 from app.services.inventory import build_inventory_snapshot
+from app.services.warehouse_ops import warehouse_ops
 from app.services.nav_benchmark import (
     list_benchmark_reports,
     resolve_benchmark_artifact,
@@ -251,9 +252,10 @@ def create_navigation_goal(
 @router.post("/navigation/cancel")
 def cancel_navigation(
     background_tasks: BackgroundTasks,
+    force: bool = False,
 ):
     try:
-        status = navigation_state.create_cancel()
+        status = navigation_state.create_cancel(force_clear=force)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -312,6 +314,16 @@ def update_navigation_status(
                 "INVENTORY_UPDATED",
                 build_inventory_snapshot(db),
             )
+    if warehouse_ops.on_amr_nav_status(status):
+        new_agv_cmd = warehouse_ops.pop_pending_ws_agv_cmd()
+        if new_agv_cmd is not None:
+            from app.api.routes.fleet import _push_agv_ws_command
+            background_tasks.add_task(_push_agv_ws_command, new_agv_cmd)
+        queue_broadcast(
+            background_tasks,
+            "OPS_STATE_UPDATED",
+            warehouse_ops.get_state(),
+        )
     if data.state in {"SUCCEEDED", "FAILED", "CANCELLED", "REJECTED"}:
         queue_broadcast(
             background_tasks,

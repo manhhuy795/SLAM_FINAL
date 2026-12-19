@@ -64,6 +64,19 @@ test('queue lists yield, queued AMR goal and pending AGV command', () => {
   assert.match(items[2].detail, /#7/);
 });
 
+test('queue shows AMR-01 detouring or waiting beside LINE-01\'s line', () => {
+  const detour = getFleetQueue({
+    amr_route: { goal: 'HOME', hold: false, legs: [{ code: 'VIA_DE1_DE3' }, { code: 'VIA_HOME_DE3' }, { code: 'HOME' }] },
+  });
+  assert.equal(detour[0].key, 'route');
+  assert.match(detour[0].label, /vòng ngoài line → HOME/);
+  assert.match(detour[0].detail, /2 điểm/);
+  const hold = getFleetQueue({ amr_route: { goal: 'DE_DO_3', hold: true, legs: [] } });
+  assert.equal(hold[0].level, 'warning');
+  assert.match(hold[0].detail, /DE_DO_3/);
+  assert.deepEqual(getFleetQueue({ amr_route: { goal: 'HOME', hold: false, legs: [{ code: 'HOME' }] } }), []);
+});
+
 test('command results map to feedback levels', () => {
   assert.equal(summarizeCommandResult({ status: 'blocked_conflict', message: 'm' }).level, 'danger');
   assert.equal(summarizeCommandResult({ status: 'queued_conflict' }).level, 'warning');

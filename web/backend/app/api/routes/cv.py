@@ -10,7 +10,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request as UrlRequest, build_opener
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -36,10 +38,11 @@ from app.services.navigation import navigation_state
 from app.services.realtime import queue_broadcast, queue_event
 from app.services.ros_state import ros_state
 from app.services.task_executor import TaskExecutorError, task_executor
+from app.services.task_proof_storage import save_task_proof_image
 from app.services.tray_config import get_tray_config, rotate_jpeg_bytes
 
 router = APIRouter(prefix="/cv", tags=["computer-vision"])
-DEFAULT_AMR_CAMERA_URL = os.getenv("AMR_CAMERA_URL", "http://192.168.1.192:8081").rstrip("/")
+DEFAULT_AMR_CAMERA_URL = os.getenv("AMR_CAMERA_URL", "http://192.168.1.191:8081").rstrip("/")
 MAX_CAMERA_SNAPSHOT_BYTES = 5 * 1024 * 1024  # 5 MB hard cap
 REQUIRED_UNLOAD_CLEAN_FRAMES = 2
 UNLOAD_CONFIRM_DELAY_SEC = 0.25
@@ -76,6 +79,27 @@ _pickup_clean_streaks: dict[int, int] = {}
 # remaining stops WAITING for the operator.
 _batch_queue_lock = Lock()
 _pending_batch_tasks: dict[int, tuple[int, list[int]]] = {}
+_last_capture_lock = Lock()
+_last_capture_state: dict[str, object] = {"jpeg": b"", "ts": 0.0}
+
+
+def _remember_capture_jpeg(jpeg_bytes: bytes) -> None:
+    if not jpeg_bytes:
+        return
+    with _last_capture_lock:
+        _last_capture_state["jpeg"] = jpeg_bytes
+        _last_capture_state["ts"] = time.time()
+
+
+def _get_recent_capture_jpeg(max_age_sec: float = 180.0) -> bytes | None:
+    with _last_capture_lock:
+        raw = _last_capture_state.get("jpeg")
+        ts = float(_last_capture_state.get("ts") or 0.0)
+    if not isinstance(raw, (bytes, bytearray)) or not raw:
+        return None
+    if (time.time() - ts) > max_age_sec:
+        return None
+    return bytes(raw)
 
 
 def reset_unload_streaks() -> None:
@@ -85,6 +109,9 @@ def reset_unload_streaks() -> None:
         _pickup_clean_streaks.clear()
     with _batch_queue_lock:
         _pending_batch_tasks.clear()
+    with _last_capture_lock:
+        _last_capture_state["jpeg"] = b""
+        _last_capture_state["ts"] = 0.0
 
 
 class _NoRedirectError(RuntimeError):
@@ -372,6 +399,21 @@ def dispatch_from_cv(
     db.refresh(created_event)
     queue_event(background_tasks, created_event)
 
+    recent_jpeg = _get_recent_capture_jpeg()
+    if recent_jpeg:
+        _, proof_ev = save_task_proof_image(
+            db,
+            task.id,
+            "PICKUP",
+            recent_jpeg,
+            verification_status="AUTO_VERIFIED",
+            source="CV_DISPATCH",
+            message=f"Đã lưu ảnh nhận hàng (AI: {cls_key}) cho nhiệm vụ {task.task_code}.",
+            robot_id=robot.id,
+        )
+        if proof_ev is not None:
+            queue_event(background_tasks, proof_ev)
+
     dispatched = False
     nav_mode = "QUEUED_ONLY"
     dispatch_note = "Đã tạo nhiệm vụ trong hàng đợi WMS."
@@ -640,6 +682,22 @@ def dispatch_batch_from_cv(
         db.refresh(ev)
         queue_event(background_tasks, ev)
 
+    recent_jpeg = _get_recent_capture_jpeg()
+    if recent_jpeg:
+        for t, cls_key in zip(created_tasks, ordered_classes):
+            _, proof_ev = save_task_proof_image(
+                db,
+                t.id,
+                "PICKUP",
+                recent_jpeg,
+                verification_status="AUTO_VERIFIED",
+                source="CV_DISPATCH_BATCH",
+                message=f"Đã lưu ảnh nhận hàng (AI: {cls_key}) cho nhiệm vụ {t.task_code}.",
+                robot_id=robot.id,
+            )
+            if proof_ev is not None:
+                queue_event(background_tasks, proof_ev)
+
     first_task = created_tasks[0]
     first_rack = created_racks[0]
     remaining_tasks = created_tasks[1:]
@@ -714,6 +772,68 @@ def get_amr_camera_snapshot():
     return Response(content=jpeg_bytes, media_type="image/jpeg")
 
 
+@router.get("/amr-camera/stream")
+async def get_amr_camera_stream(request: Request):
+    """SSRF-safe live MJPEG proxy for the server-configured Pi 5 camera endpoint."""
+    base_url = _get_allowed_camera_base_url()
+    stream_url = f"{base_url}/stream"
+    client = httpx.AsyncClient(
+        follow_redirects=False,
+        timeout=httpx.Timeout(connect=4.0, read=10.0, write=5.0, pool=4.0),
+    )
+    req = client.build_request("GET", stream_url)
+    try:
+        resp = await client.send(req, stream=True)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise HTTPException(
+            status_code=503,
+            detail="Không kết nối được luồng camera AMR trên Pi 5.",
+        ) from exc
+
+    if resp.is_redirect or (300 <= resp.status_code < 400):
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(
+            status_code=502,
+            detail="Camera AMR trả về chuyển hướng không hợp lệ.",
+        )
+    if resp.status_code != 200:
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(
+            status_code=503,
+            detail="Không kết nối được luồng camera AMR trên Pi 5.",
+        )
+    content_type = resp.headers.get("content-type", "")
+    if not content_type.lower().startswith("multipart/x-mixed-replace"):
+        await resp.aclose()
+        await client.aclose()
+        raise HTTPException(
+            status_code=502,
+            detail="Luồng camera AMR trả về định dạng không phải MJPEG.",
+        )
+
+    async def _iter_stream():
+        try:
+            async for chunk in resp.aiter_bytes(chunk_size=16384):
+                if await request.is_disconnected():
+                    break
+                if chunk:
+                    yield chunk
+        except httpx.HTTPError:
+            pass
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _iter_stream(),
+        media_type=content_type,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
 @router.post("/amr-camera/capture-predict")
 def capture_and_predict_amr_camera(
     data: AmrCameraCaptureRequest,
@@ -725,6 +845,7 @@ def capture_and_predict_amr_camera(
     _wait_capture_settle(cfg)
     raw_jpeg = _fetch_camera_snapshot(flush_frames=cfg["CAPTURE_FLUSH_FRAMES"])
     jpeg_bytes = rotate_jpeg_bytes(raw_jpeg, cfg["CAMERA_ROTATE"])
+    _remember_capture_jpeg(jpeg_bytes)
     recognition = predict_image(jpeg_bytes, rotate_deg=0, apply_ignore_regions=True)
 
     sync_info = sync_arena_stations_and_products(db)
@@ -1262,6 +1383,19 @@ def verify_task_unload(
     next_task_payload = None
     remaining_queued_stops = len(remaining_stops)
     if verified:
+        if jpeg_bytes:
+            _, proof_ev = save_task_proof_image(
+                db,
+                task.id,
+                "DELIVERY",
+                jpeg_bytes,
+                verification_status="AUTO_VERIFIED",
+                source="CV_VERIFY_UNLOAD",
+                message=f"Đã lưu ảnh giao/dỡ hàng tại {rack_code} cho nhiệm vụ {task.task_code}.",
+                robot_id=task.robot_id,
+            )
+            if proof_ev is not None:
+                queue_event(background_tasks, proof_ev)
         returned_home, return_home_note, dispatched_next, next_task_payload, remaining_queued_stops = (
             _advance_after_unload(db, background_tasks, task, dropoff, message, auto_return_home)
         )
@@ -1592,6 +1726,19 @@ def verify_task_pickup(
     dispatched_delivery = False
 
     if verified:
+        if jpeg_bytes:
+            _, proof_ev = save_task_proof_image(
+                db,
+                task.id,
+                "PICKUP",
+                jpeg_bytes,
+                verification_status="AUTO_VERIFIED",
+                source="CV_VERIFY_PICKUP",
+                message=f"Đã lưu ảnh xác minh nhận hàng tại {pickup_code} cho nhiệm vụ {task.task_code}.",
+                robot_id=task.robot_id,
+            )
+            if proof_ev is not None:
+                queue_event(background_tasks, proof_ev)
         message = (
             f"AI xác minh {REQUIRED_UNLOAD_CLEAN_FRAMES}/{REQUIRED_UNLOAD_CLEAN_FRAMES} khung hình liên tiếp "
             f"đã đặt đúng {expected_vi} tại {pickup_code} — bắt đầu giao tới {rack_code}."
@@ -1697,10 +1844,15 @@ def override_task_pickup(
     }
 
 
+MAX_CV_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per image
+
+
 @router.post("/predict")
 async def predict(file: UploadFile = File(...)):
     try:
-        content = await file.read()
+        content = await file.read(MAX_CV_UPLOAD_BYTES + 1)
+        if len(content) > MAX_CV_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh tải lên vượt quá giới hạn 10 MB.")
         return await run_in_threadpool(predict_image, content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1718,7 +1870,12 @@ async def predict_batch(files: list[UploadFile] = File(...)):
     raw_items: list[tuple[str, bytes]] = []
     try:
         for f in files:
-            data = await f.read()
+            data = await f.read(MAX_CV_UPLOAD_BYTES + 1)
+            if len(data) > MAX_CV_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Ảnh '{f.filename or 'upload'}' vượt quá giới hạn 10 MB.",
+                )
             if data:
                 raw_items.append((f.filename or f"image_{len(raw_items)+1}.jpg", data))
     finally:

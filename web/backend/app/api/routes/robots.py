@@ -10,6 +10,7 @@ from app.models.robot import Robot
 from app.models.robot_status import RobotStatus
 from app.schemas.robot import RobotOut, RobotStatusUpdate
 from app.services.event_logger import add_event
+from app.services.fleet_coordinator import fleet_coordinator
 from app.services.realtime import queue_broadcast, queue_event
 
 
@@ -26,9 +27,17 @@ def build_robot_response(
     status_data = None
 
     if status is not None:
+        live_online = status.online
+        live_state = status.state
+        if robot.robot_type == "LINE" and fleet_coordinator.agv_last_seen > 0.0:
+            if fleet_coordinator.is_agv_connected():
+                live_online = True
+            else:
+                live_online = False
+                live_state = "OFFLINE"
         status_data = {
-            "online": status.online,
-            "state": status.state,
+            "online": live_online,
+            "state": live_state,
             "battery_percent": status.battery_percent,
             "voltage": status.voltage,
             "x": status.x,

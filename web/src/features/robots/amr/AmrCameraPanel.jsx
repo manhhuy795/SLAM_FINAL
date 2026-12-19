@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 
 import {
+  API_BASE,
   cancelCvBatchTask,
   captureAndPredictAmrCamera,
   dispatchBatchFromCv,
@@ -23,7 +24,6 @@ import {
   getTasks,
   overrideTaskPickup,
   overrideTaskUnload,
-  predictCargoClass,
   sendNavigationGoal,
   verifyTaskPickup,
   verifyTaskUnload,
@@ -32,7 +32,7 @@ import useRealMaps from '../../map/useRealMaps';
 import { isArenaMap, resolveCargoStations } from '../../map/realMapStations';
 import { subscribeRealtime } from '../../../services/realtime';
 
-const DEFAULT_PI_CAMERA_URL = 'http://192.168.1.192:8081';
+const DEFAULT_PI_CAMERA_URL = 'http://192.168.1.191:8081';
 
 const SHELF_MAP = {
   cylinder: {
@@ -86,14 +86,13 @@ function isActiveAmrTask(task, robotId) {
 }
 
 export default function AmrCameraPanel({ robot, live = null }) {
-  const [sourceMode, setSourceMode] = useState('pi'); // 'pi' | 'browser'
   const [cameraUrl, setCameraUrl] = useState(DEFAULT_PI_CAMERA_URL);
   const [streamKey, setStreamKey] = useState(0);
   const [streamError, setStreamError] = useState('');
   const [piForceConnect, setPiForceConnect] = useState(false);
 
   const amrOnline = Boolean(live?.online ?? robot?.status?.online);
-  const piStreamActive = sourceMode === 'pi' && (amrOnline || piForceConnect) && !streamError;
+  const piStreamActive = (amrOnline || piForceConnect) && !streamError;
 
   // Delivery gate & hands-free auto-scan options
   const [requireUnloadVerify, setRequireUnloadVerify] = useState(true);
@@ -121,11 +120,6 @@ export default function AmrCameraPanel({ robot, live = null }) {
   activeTaskIdRef.current = activeTask?.id ?? null;
 
   const robotMoving = navStatus?.state === 'SENDING' || navStatus?.state === 'NAVIGATING';
-
-  // Browser local USB webcam state
-  const videoRef = useRef(null);
-  const streamRef = useRef(null);
-  const [browserCamOn, setBrowserCamOn] = useState(false);
 
   // Recognition & dispatch state
   const [busy, setBusy] = useState(false);
@@ -259,50 +253,6 @@ export default function AmrCameraPanel({ robot, live = null }) {
     }
   }, [robotMoving, activeTask?.status]);
 
-  function stopBrowserCam() {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-    streamRef.current = null;
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setBrowserCamOn(false);
-  }
-
-  useEffect(() => () => {
-    streamRef.current?.getTracks().forEach((t) => t.stop());
-  }, []);
-
-  async function openBrowserCam() {
-    stopBrowserCam();
-    setError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError('Trình duyệt không hỗ trợ mở camera USB trực tiếp.');
-      return;
-    }
-    try {
-      const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
-      streamRef.current = next;
-      if (videoRef.current) videoRef.current.srcObject = next;
-      setBrowserCamOn(true);
-    } catch (err) {
-      setError(`Không thể mở camera USB trên máy tính: ${err.message}`);
-    }
-  }
-
-  async function captureBrowserFrameBlob() {
-    const video = videoRef.current;
-    if (!video || !browserCamOn) {
-      throw new Error('Hãy bấm "Mở camera USB" trước khi chụp.');
-    }
-    const w = video.videoWidth || 640;
-    const h = video.videoHeight || 480;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-    return { dataUrl, blob };
-  }
-
   async function runPiCapture(autoDispatch) {
     setBusy(true);
     setError('');
@@ -335,95 +285,9 @@ export default function AmrCameraPanel({ robot, live = null }) {
       return { nextClasses, blockReason: res.block_reason || '', dispatched: Boolean(res.dispatch?.dispatched) };
     } catch (err) {
       setError(err.message || 'Lỗi chụp ảnh / nhận diện từ camera Pi 5.');
-      if (sourceMode === 'pi' && !autoDispatch) {
+      if (!autoDispatch) {
         setStreamError('offline');
       }
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function runBrowserCapture(autoDispatch) {
-    setBusy(true);
-    setError('');
-    setBlockReason('');
-    setDispatchResult(null);
-    setVerifyResult(null);
-    try {
-      const { dataUrl, blob } = await captureBrowserFrameBlob();
-      const form = new FormData();
-      form.append('file', blob, 'amr_tray_capture.jpg');
-
-      const rec = await predictCargoClass(form);
-      setSnapshotUrl(dataUrl);
-      setRecognition(rec);
-
-      const detected = rec?.detected_objects || [];
-      const unknowns = detected.filter((o) => !SHELF_MAP[o.class_name]);
-      const uniqueKnown = [...new Set(detected.map((o) => o.class_name).filter((c) => SHELF_MAP[c]))];
-      const hasLowConf = Boolean(rec?.needs_review) || detected.some((o) => o.needs_review);
-
-      let nextClasses = [];
-      let reason = '';
-      if (detected.length === 0) {
-        reason = 'Không phát hiện vật phẩm nào trên khay.';
-      } else if (robotMoving) {
-        reason = '';
-      } else if (unknowns.length > 0) {
-        reason = 'Phát hiện VẬT THỂ LẠ (ngoài 3 lớp chuẩn) — chặn điều phối để kiểm tra an toàn!';
-      } else if (hasLowConf) {
-        const minConf = Math.min(...detected.map((o) => Number(o.confidence_percent || 0)));
-        reason = `Có vật phẩm nhận diện chưa đủ tin cậy (${minConf.toFixed(1)}%) — cần người vận hành xác nhận.`;
-      } else {
-        nextClasses = uniqueKnown;
-      }
-
-      const nextClass = nextClasses[0] || null;
-      setResolvedClass(nextClass);
-      setResolvedClasses(nextClasses);
-      setBlockReason(reason);
-
-      if (autoDispatch && nextClasses.length > 0 && roomMode) {
-        await deliverToStation(nextClasses[0]);
-      } else if (autoDispatch && nextClasses.length === 1) {
-        const conf = Math.max(...detected.map((o) => Number(o.confidence_percent || 0)));
-        const disp = await dispatchFromCv({
-          predicted_class: nextClasses[0],
-          confidence_percent: conf,
-          auto_navigate: true,
-          require_unload_verification: requireUnloadVerify,
-          robot_id: robot?.id ?? null,
-        });
-        setDispatchResult(disp);
-        if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
-          setActiveTask(disp.task);
-        }
-      } else if (autoDispatch && nextClasses.length >= 2) {
-        const confsByClass = {};
-        for (const obj of detected) {
-          const c = obj.class_name;
-          const v = Number(obj.confidence_percent || 0);
-          if (SHELF_MAP[c] && (confsByClass[c] == null || v > confsByClass[c])) {
-            confsByClass[c] = v;
-          }
-        }
-        const disp = await dispatchBatchFromCv({
-          predicted_classes: nextClasses,
-          confidences_by_class: confsByClass,
-          auto_navigate: true,
-          require_unload_verification: requireUnloadVerify,
-          robot_id: robot?.id ?? null,
-        });
-        setDispatchResult(disp);
-        if (disp?.task && isActiveAmrTask(disp.task, robot?.id)) {
-          setActiveTask(disp.task);
-          setQueuedStopsCount(Number(disp?.queued_count || 0));
-        }
-      }
-      return { nextClasses, blockReason: reason, dispatched: Boolean(autoDispatch && nextClasses.length > 0) };
-    } catch (err) {
-      setError(err.message || 'Lỗi nhận diện từ webcam máy tính.');
       return null;
     } finally {
       setBusy(false);
@@ -509,32 +373,9 @@ export default function AmrCameraPanel({ robot, live = null }) {
     setVerifyBusy(true);
     setError('');
     try {
-      const submitOnce = async () => {
-        const form = new FormData();
-        form.append('auto_return_home', autoReturnHome ? 'true' : 'false');
-        if (sourceMode === 'browser') {
-          const { blob } = await captureBrowserFrameBlob();
-          form.append('file', blob, 'amr_unload_verify.jpg');
-        }
-        return verifyTaskUnload(targetTaskId, form);
-      };
-
-      let res = await submitOnce();
-      if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
-      // Browser webcam mode requires 2 consecutive clean frames server-side; auto-capture frame 2 after 300ms.
-      if (
-        sourceMode === 'browser'
-        && !res.verified
-        && res.confirmations > 0
-        && res.confirmations < (res.required_confirmations || 2)
-      ) {
-        setVerifyResult(res);
-        if (res.image_data_url) setSnapshotUrl(res.image_data_url);
-        if (res.recognition) setRecognition(res.recognition);
-        await new Promise((resolve) => window.setTimeout(resolve, 300));
-        if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
-        res = await submitOnce();
-      }
+      const form = new FormData();
+      form.append('auto_return_home', autoReturnHome ? 'true' : 'false');
+      const res = await verifyTaskUnload(targetTaskId, form);
       if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
 
       setVerifyResult(res);
@@ -560,7 +401,7 @@ export default function AmrCameraPanel({ robot, live = null }) {
       verifyingRef.current = false;
       setVerifyBusy(false);
     }
-  }, [activeTask, autoReturnHome, browserCamOn, sourceMode, robot?.id]);
+  }, [activeTask, autoReturnHome, robot?.id]);
 
   async function handleOverrideUnload(action, missingClasses = []) {
     if (!activeTask || activeTask.status !== 'ARRIVED_AT_DELIVERY' || overrideBusyRef.current) return;
@@ -664,31 +505,9 @@ export default function AmrCameraPanel({ robot, live = null }) {
     setVerifyBusy(true);
     setError('');
     try {
-      const submitOnce = async () => {
-        const form = new FormData();
-        form.append('require_unload_verification', requireUnloadVerify ? 'true' : 'false');
-        if (sourceMode === 'browser') {
-          const { blob } = await captureBrowserFrameBlob();
-          form.append('file', blob, 'amr_pickup_verify.jpg');
-        }
-        return verifyTaskPickup(targetTaskId, form);
-      };
-
-      let res = await submitOnce();
-      if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
-      if (
-        sourceMode === 'browser'
-        && !res.verified
-        && res.confirmations > 0
-        && res.confirmations < (res.required_confirmations || 2)
-      ) {
-        setPickupVerifyResult(res);
-        if (res.image_data_url) setSnapshotUrl(res.image_data_url);
-        if (res.recognition) setRecognition(res.recognition);
-        await new Promise((resolve) => window.setTimeout(resolve, 300));
-        if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
-        res = await submitOnce();
-      }
+      const form = new FormData();
+      form.append('require_unload_verification', requireUnloadVerify ? 'true' : 'false');
+      const res = await verifyTaskPickup(targetTaskId, form);
       if (activeTaskIdRef.current !== targetTaskId || overrideBusyRef.current) return;
 
       setPickupVerifyResult(res);
@@ -700,12 +519,12 @@ export default function AmrCameraPanel({ robot, live = null }) {
       }
     } catch (err) {
       setError(err.message || 'Lỗi xác minh hàng hóa tại kho HOME.');
-      if (sourceMode === 'pi') setStreamError('offline');
+      setStreamError('offline');
     } finally {
       verifyingRef.current = false;
       setVerifyBusy(false);
     }
-  }, [activeTask, requireUnloadVerify, sourceMode, browserCamOn, robot?.id]);
+  }, [activeTask, requireUnloadVerify, robot?.id]);
 
   async function handleOverridePickup() {
     if (!activeTask || activeTask.status !== 'ARRIVED_AT_PICKUP' || overrideBusyRef.current) return;
@@ -740,36 +559,31 @@ export default function AmrCameraPanel({ robot, live = null }) {
   // Hands-free polling every 2.5s while locked at HOME pickup
   useEffect(() => {
     if (!autoPollPickup || overrideBusy || activeTask?.status !== 'ARRIVED_AT_PICKUP') return undefined;
-    if (sourceMode === 'browser' && !browserCamOn) return undefined;
-    if (sourceMode === 'pi' && !piStreamActive) return undefined;
+    if (!piStreamActive) return undefined;
     const timer = window.setInterval(() => {
       handleVerifyPickup();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [autoPollPickup, overrideBusy, activeTask?.status, sourceMode, browserCamOn, piStreamActive, handleVerifyPickup]);
+  }, [autoPollPickup, overrideBusy, activeTask?.status, piStreamActive, handleVerifyPickup]);
 
   // Hands-free polling every 2.5s while locked at shelf
   useEffect(() => {
     if (!autoPollUnload || overrideBusy || activeTask?.status !== 'ARRIVED_AT_DELIVERY') return undefined;
-    if (sourceMode === 'browser' && !browserCamOn) return undefined;
-    if (sourceMode === 'pi' && !piStreamActive) return undefined;
+    if (!piStreamActive) return undefined;
     const timer = window.setInterval(() => {
       handleVerifyUnload();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [autoPollUnload, overrideBusy, activeTask?.status, sourceMode, browserCamOn, piStreamActive, handleVerifyUnload]);
+  }, [autoPollUnload, overrideBusy, activeTask?.status, piStreamActive, handleVerifyUnload]);
 
   // Continuous hands-free tray auto-scan every 2.5s ONLY while robot is idle & stationary
   const autoScanTickRef = useRef(null);
   autoScanTickRef.current = async () => {
     if (scanningRef.current || busy || activeTask || robotMoving) return;
-    if (sourceMode === 'pi' && !piStreamActive) return;
-    if (sourceMode === 'browser' && !browserCamOn) return;
+    if (!piStreamActive) return;
     scanningRef.current = true;
     try {
-      const outcome = sourceMode === 'pi'
-        ? await runPiCapture(false)
-        : await runBrowserCapture(false);
+      const outcome = await runPiCapture(false);
       if (!outcome || !autoDispatchOnScan) {
         stableScanRef.current = { key: '', count: 0 };
         setStableScanCount(0);
@@ -807,13 +621,12 @@ export default function AmrCameraPanel({ robot, live = null }) {
       setStableScanCount(0);
       return undefined;
     }
-    if (sourceMode === 'browser' && !browserCamOn) return undefined;
-    if (sourceMode === 'pi' && !piStreamActive) return undefined;
+    if (!piStreamActive) return undefined;
     const timer = window.setInterval(() => {
       autoScanTickRef.current?.();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [autoScan, activeTask, robotMoving, sourceMode, browserCamOn, piStreamActive]);
+  }, [autoScan, activeTask, robotMoving, piStreamActive]);
 
   const cleanPiUrl = (cameraUrl || DEFAULT_PI_CAMERA_URL).trim().replace(/\/$/, '');
   const detectedObjects = recognition?.detected_objects || [];
@@ -854,11 +667,11 @@ export default function AmrCameraPanel({ robot, live = null }) {
 
   return (
     <div style={{ display: 'grid', gap: '16px' }}>
-      {/* Shelf assignment legend */}
+      {/* Shelf assignment legend — calm neutral cards */}
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
           gap: '8px',
         }}
       >
@@ -866,28 +679,30 @@ export default function AmrCameraPanel({ robot, live = null }) {
           <div
             key={cls}
             style={{
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: `1px solid ${meta.color}55`,
-              background: `${meta.color}12`,
+              padding: '8px 11px',
+              borderRadius: '6px',
+              border: '1px solid var(--line)',
+              borderLeft: `3px solid ${meta.color}`,
+              background: 'var(--surface)',
               fontSize: '12px',
             }}
           >
-            <strong style={{ color: meta.color, display: 'block' }}>{meta.viName}</strong>
-            <span>→ <strong>{meta.rackCode}</strong> ({meta.rackLabel})</span>
+            <strong style={{ color: 'var(--ink)', display: 'block' }}>{meta.viName}</strong>
+            <span style={{ color: 'var(--ink-2)' }}>→ <strong>{meta.rackCode}</strong> ({meta.rackLabel})</span>
           </div>
         ))}
         <div
           style={{
-            padding: '8px 12px',
-            borderRadius: '8px',
-            border: '1px solid rgba(220, 38, 38, 0.35)',
-            background: 'rgba(220, 38, 38, 0.08)',
+            padding: '8px 11px',
+            borderRadius: '6px',
+            border: '1px solid var(--line)',
+            borderLeft: '3px solid var(--bad)',
+            background: 'var(--surface)',
             fontSize: '12px',
           }}
         >
-          <strong style={{ color: '#dc2626', display: 'block' }}>Vật thể lạ (OOD)</strong>
-          <span>→ Chỉ chặn trước lúc xuất phát</span>
+          <strong style={{ color: 'var(--ink)', display: 'block' }}>Vật thể lạ (OOD)</strong>
+          <span style={{ color: 'var(--ink-2)' }}>→ Chỉ chặn trước lúc xuất phát</span>
         </div>
       </div>
 
@@ -896,9 +711,10 @@ export default function AmrCameraPanel({ robot, live = null }) {
         <div
           style={{
             padding: '10px 12px',
-            borderRadius: '10px',
-            border: '1px solid rgba(249, 115, 22, 0.35)',
-            background: 'rgba(249, 115, 22, 0.06)',
+            borderRadius: '8px',
+            border: '1px solid var(--line)',
+            borderLeft: '3px solid var(--brand)',
+            background: 'var(--surface)',
             display: 'flex',
             flexWrap: 'wrap',
             alignItems: 'center',
@@ -907,10 +723,10 @@ export default function AmrCameraPanel({ robot, live = null }) {
           }}
         >
           <div style={{ fontSize: '12px' }}>
-            <strong style={{ display: 'block', color: '#c2410c' }}>
+            <strong style={{ display: 'block', color: 'var(--ink)' }}>
               Lấy hàng theo đơn tại Kho (HOME) → AI kiểm tra đúng hàng mới đi giao
             </strong>
-            <span style={{ opacity: 0.85 }}>
+            <span style={{ color: 'var(--ink-2)' }}>
               Gọi AMR về HOME đứng chờ; đặt đúng loại hàng (và không có vật lạ) thì xe tự chạy tới kệ giao.
             </span>
           </div>
@@ -936,11 +752,12 @@ export default function AmrCameraPanel({ robot, live = null }) {
       {activeTask?.status === 'MOVING_TO_PICKUP' && (
         <div
           style={{
-            padding: '9px 12px',
+            padding: '10px 12px',
             borderRadius: '8px',
-            border: '1px solid rgba(59, 130, 246, 0.4)',
-            background: 'rgba(59, 130, 246, 0.08)',
-            color: '#1d4ed8',
+            border: '1px solid var(--line)',
+            borderLeft: '3px solid var(--brand)',
+            background: 'var(--surface)',
+            color: 'var(--ink)',
             fontSize: '13px',
             display: 'flex',
             alignItems: 'center',
@@ -958,53 +775,39 @@ export default function AmrCameraPanel({ robot, live = null }) {
             className="secondary-button"
             disabled={overrideBusy}
             onClick={handleCancelActiveTask}
-            style={{ fontSize: '12px', padding: '4px 10px', color: '#991b1b' }}
+            style={{ fontSize: '12px', padding: '4px 10px', color: 'var(--bad)' }}
           >
             Hủy nhiệm vụ
           </button>
         </div>
       )}
 
-      {/* Proof-of-Pickup Lock Banner when AMR arrived at HOME waiting for exact ordered cargo */}
+      {/* Proof-of-Pickup Lock Banner — calm white card + 3px left accent */}
       {activeTask?.status === 'ARRIVED_AT_PICKUP' && (
         <div
-          style={{
-            padding: '12px 14px',
-            borderRadius: '10px',
-            border: isPickupErrorAlert ? '2px solid #dc2626' : '2px solid #0284c7',
-            background: isPickupErrorAlert ? 'rgba(220, 38, 38, 0.12)' : 'rgba(2, 132, 199, 0.10)',
-            display: 'grid',
-            gap: '10px',
-          }}
+          className={`ops-lock-card ${isPickupErrorAlert ? 'ops-lock-card--bad' : 'ops-lock-card--brand'}`}
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              color: isPickupErrorAlert ? '#991b1b' : '#075985',
-              fontWeight: 700,
-              fontSize: '14px',
-            }}
-          >
-            {isPickupErrorAlert ? <AlertTriangle size={18} /> : <Lock size={17} />}
-            <span>
-              {isPickupErrorAlert
-                ? `CẢNH BÁO TẠI KHO ${activePickupCode} (${activeTask.task_code}) — CHẶN XUẤT PHÁT`
-                : `ĐÃ TỚI KHO LẤY HÀNG ${activePickupCode} (${activeTask.task_code}) — CHỜ ĐẶT ĐÚNG HÀNG`}
-            </span>
+          <div className="ops-lock-head">
+            <div className="ops-lock-title-wrap">
+              {isPickupErrorAlert ? <AlertTriangle size={17} color="var(--bad)" /> : <Lock size={16} color="var(--brand-ink)" />}
+              <strong>
+                {isPickupErrorAlert
+                  ? `Cảnh báo tại kho ${activePickupCode} (${activeTask.task_code}) — Chặn xuất phát`
+                  : `Đã tới kho lấy hàng ${activePickupCode} (${activeTask.task_code}) — Chờ đặt đúng hàng`}
+              </strong>
+            </div>
           </div>
-          <div style={{ display: 'grid', gap: '4px', fontSize: '13px', color: isPickupErrorAlert ? '#7f1d1d' : '#0c4a6e' }}>
+          <div style={{ display: 'grid', gap: '4px', fontSize: '13px', color: 'var(--ink-2)' }}>
             <div>
               • <strong>Cần đặt lên khay:</strong>{' '}
-              <strong>{expectedMeta ? expectedMeta.viName : (activeTask.product_name || 'đúng món theo đơn')}</strong>{' '}
-              → sẽ tự động chạy giao tới <strong>{activeRackCode || 'kệ đích'}</strong>.
+              <strong style={{ color: 'var(--ink)' }}>{expectedMeta ? expectedMeta.viName : (activeTask.product_name || 'đúng món theo đơn')}</strong>{' '}
+              → sẽ tự động chạy giao tới <strong style={{ color: 'var(--ink)' }}>{activeRackCode || 'kệ đích'}</strong>.
             </div>
             {currentPickupVerify?.message && (
               <div>• <strong>Trạng thái AI:</strong> {currentPickupVerify.message}</div>
             )}
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <div className="ops-lock-actions">
             <button
               type="button"
               className="primary-button"
@@ -1015,69 +818,55 @@ export default function AmrCameraPanel({ robot, live = null }) {
               <ShieldCheck size={16} />
               {verifyBusy ? 'Đang quét xác minh AI...' : 'Xác minh đã đặt đúng hàng (Đi giao ngay)'}
             </button>
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={verifyBusy || overrideBusy}
-              onClick={handleOverridePickup}
-              style={{ fontSize: '12px', padding: '6px 11px' }}
-            >
-              Xác nhận thủ công
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={verifyBusy || overrideBusy}
-              onClick={handleCancelActiveTask}
-              style={{ fontSize: '12px', padding: '6px 11px', color: '#991b1b' }}
-            >
-              Hủy nhiệm vụ
-            </button>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: isPickupErrorAlert ? '#7f1d1d' : '#0c4a6e' }}>
+            <label className="ops-autopoll-toggle">
               <input
                 type="checkbox"
                 checked={autoPollPickup}
                 onChange={(e) => setAutoPollPickup(e.target.checked)}
               />
-              Tự động quét mỗi 2.5s (rảnh tay)
+              <span>Tự động quét mỗi 2.5s</span>
             </label>
+            <div className="ops-lock-actions-right">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={verifyBusy || overrideBusy}
+                onClick={handleOverridePickup}
+              >
+                Xác nhận thủ công
+              </button>
+              <button
+                type="button"
+                className="danger-outline-button"
+                disabled={verifyBusy || overrideBusy}
+                onClick={handleCancelActiveTask}
+              >
+                Hủy nhiệm vụ
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Proof-of-Unload Lock Banner when AMR arrived at target rack */}
+      {/* Proof-of-Unload Lock Banner — calm white card + 3px left accent */}
       {activeTask?.status === 'ARRIVED_AT_DELIVERY' && (
         <div
-          style={{
-            padding: '12px 14px',
-            borderRadius: '10px',
-            border: isWrongItemAlert ? '2px solid #dc2626' : '2px solid #f59e0b',
-            background: isWrongItemAlert ? 'rgba(220, 38, 38, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-            display: 'grid',
-            gap: '10px',
-          }}
+          className={`ops-lock-card ${isWrongItemAlert ? 'ops-lock-card--bad' : 'ops-lock-card--brand'}`}
         >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              color: isWrongItemAlert ? '#991b1b' : '#92400e',
-              fontWeight: 700,
-              fontSize: '14px',
-            }}
-          >
-            {isWrongItemAlert ? <AlertTriangle size={18} /> : <Lock size={17} />}
-            <span>
-              {isWrongItemAlert
-                ? `CẢNH BÁO SAI / LẤY NHẦM HÀNG TẠI ${activeRackCode || 'KỆ ĐÍCH'} (${activeTask.task_code}) — ĐANG KHÓA XE`
-                : `ĐÃ TỚI ${activeRackCode || 'Kệ đích'} (${activeTask.task_code}) — KHÓA CHỜ BỎ ĐÚNG VẬT PHẨM`}
-            </span>
+          <div className="ops-lock-head">
+            <div className="ops-lock-title-wrap">
+              {isWrongItemAlert ? <AlertTriangle size={17} color="var(--bad)" /> : <Lock size={16} color="var(--brand-ink)" />}
+              <strong>
+                {isWrongItemAlert
+                  ? `Cảnh báo sai / lấy nhầm hàng tại ${activeRackCode || 'kệ đích'} (${activeTask.task_code}) — Đang khóa xe`
+                  : `Đã tới ${activeRackCode || 'kệ đích'} (${activeTask.task_code}) — Khóa chờ dỡ đúng vật phẩm`}
+              </strong>
+            </div>
           </div>
-          <div style={{ display: 'grid', gap: '4px', fontSize: '13px', color: isWrongItemAlert ? '#7f1d1d' : '#78350f' }}>
+          <div style={{ display: 'grid', gap: '4px', fontSize: '13px', color: 'var(--ink-2)' }}>
             <div>
               • <strong>Cần lấy ra tại {activeRackCode || 'kệ này'}:</strong>{' '}
-              <strong>{expectedMeta ? expectedMeta.viName : 'vật phẩm đúng loại'}</strong>
+              <strong style={{ color: 'var(--ink)' }}>{expectedMeta ? expectedMeta.viName : 'vật phẩm đúng loại'}</strong>
             </div>
             <div>
               • <strong>Phải giữ nguyên trên khay:</strong>{' '}
@@ -1085,15 +874,15 @@ export default function AmrCameraPanel({ robot, live = null }) {
                 remainingStops.map((s, idx) => (
                   <span key={s.task_id || `${s.class_name}-${idx}`}>
                     {idx > 0 ? ', ' : ''}
-                    <strong>{s.vi_name || getClassMeta(s.class_name).viName}</strong> (cho <strong>{s.rack_code}</strong>)
+                    <strong style={{ color: 'var(--ink)' }}>{s.vi_name || getClassMeta(s.class_name).viName}</strong> (cho <strong>{s.rack_code}</strong>)
                   </span>
                 ))
               ) : (
-                <span>Không còn kệ tiếp theo — <strong>khay phải trống hoàn toàn</strong> để về HOME.</span>
+                <span>Không còn kệ tiếp theo — <strong style={{ color: 'var(--ink)' }}>khay phải trống hoàn toàn</strong> để về HOME.</span>
               )}
             </div>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <div className="ops-lock-actions">
             <button
               type="button"
               className="primary-button"
@@ -1104,48 +893,42 @@ export default function AmrCameraPanel({ robot, live = null }) {
               <ShieldCheck size={16} />
               {verifyBusy ? 'Đang quét xác minh AI...' : 'Xác minh đã dỡ đúng hàng (Mở khóa đi tiếp)'}
             </button>
-            {missingClasses.length > 0 && (
-              <button
-                type="button"
-                className="secondary-button"
-                disabled={verifyBusy || overrideBusy}
-                onClick={() => handleOverrideUnload('skip_missing_and_continue', missingClasses)}
-                style={{
-                  fontSize: '12px',
-                  padding: '6px 11px',
-                  borderColor: 'rgba(220, 38, 38, 0.55)',
-                  color: '#991b1b',
-                }}
-              >
-                Bỏ qua chặng bị lấy nhầm &amp; đi tiếp
-              </button>
-            )}
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={verifyBusy || overrideBusy}
-              onClick={() => handleOverrideUnload('complete')}
-              style={{ fontSize: '12px', padding: '6px 11px' }}
-            >
-              Xác nhận thủ công
-            </button>
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={verifyBusy || overrideBusy}
-              onClick={handleCancelActiveTask}
-              style={{ fontSize: '12px', padding: '6px 11px', color: '#991b1b' }}
-            >
-              Hủy nhiệm vụ
-            </button>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer', color: isWrongItemAlert ? '#7f1d1d' : '#78350f' }}>
+            <label className="ops-autopoll-toggle">
               <input
                 type="checkbox"
                 checked={autoPollUnload}
                 onChange={(e) => setAutoPollUnload(e.target.checked)}
               />
-              Tự động quét mỗi 2.5s (rảnh tay)
+              <span>Tự động quét mỗi 2.5s</span>
             </label>
+            <div className="ops-lock-actions-right">
+              {missingClasses.length > 0 && (
+                <button
+                  type="button"
+                  className="danger-outline-button"
+                  disabled={verifyBusy || overrideBusy}
+                  onClick={() => handleOverrideUnload('skip_missing_and_continue', missingClasses)}
+                >
+                  Bỏ qua chặng bị lấy nhầm &amp; đi tiếp
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={verifyBusy || overrideBusy}
+                onClick={() => handleOverrideUnload('complete')}
+              >
+                Xác nhận thủ công
+              </button>
+              <button
+                type="button"
+                className="danger-outline-button"
+                disabled={verifyBusy || overrideBusy}
+                onClick={handleCancelActiveTask}
+              >
+                Hủy nhiệm vụ
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1200,66 +983,51 @@ export default function AmrCameraPanel({ robot, live = null }) {
         </div>
       )}
 
-      {/* Camera source selector & unload-gate options */}
+      {/* Pi 5 camera header & unload-gate options */}
       <div style={{ display: 'grid', gap: '8px' }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-          <button
-            type="button"
-            className={sourceMode === 'pi' ? 'primary-button' : 'secondary-button'}
-            onClick={() => {
-              stopBrowserCam();
-              setSourceMode('pi');
-              setError('');
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontSize: '13px',
+              fontWeight: 600,
+              color: 'var(--ink)',
             }}
-            style={{ fontSize: '12px', padding: '6px 12px' }}
           >
-            <Video size={14} style={{ marginRight: '6px' }} />
-            Webcam trên Pi 5 (Tầng 3)
-          </button>
-          <button
-            type="button"
-            className={sourceMode === 'browser' ? 'primary-button' : 'secondary-button'}
-            onClick={() => {
-              setSourceMode('browser');
-              setStreamError('');
-              setError('');
-            }}
-            style={{ fontSize: '12px', padding: '6px 12px' }}
-          >
-            <Camera size={14} style={{ marginRight: '6px' }} />
-            Webcam USB máy tính
-          </button>
+            <Video size={15} />
+            Camera trên Pi 5 (Tầng 3)
+          </span>
 
-          {sourceMode === 'pi' && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
-              <span
-                className="mono"
-                title="Cố định theo cấu hình AMR_CAMERA_URL phía server để chống SSRF"
-                style={{
-                  fontSize: '12px',
-                  padding: '5px 10px',
-                  borderRadius: '6px',
-                  background: 'rgba(148, 163, 184, 0.14)',
-                  border: '1px solid rgba(148, 163, 184, 0.35)',
-                }}
-              >
-                {cleanPiUrl}
-              </span>
-              <button
-                type="button"
-                className="secondary-button"
-                title="Tải lại luồng camera Pi 5"
-                onClick={() => {
-                  setStreamError('');
-                  setPiForceConnect(true);
-                  setStreamKey((k) => k + 1);
-                }}
-                style={{ fontSize: '12px', padding: '6px 10px' }}
-              >
-                <RefreshCw size={13} />
-              </button>
-            </div>
-          )}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
+            <span
+              className="mono"
+              title="Cố định theo cấu hình AMR_CAMERA_URL phía server để chống SSRF"
+              style={{
+                fontSize: '12px',
+                padding: '5px 10px',
+                borderRadius: '6px',
+                background: 'var(--surface-muted)',
+                border: '1px solid var(--line)',
+              }}
+            >
+              {cleanPiUrl}
+            </span>
+            <button
+              type="button"
+              className="secondary-button"
+              title="Tải lại luồng camera Pi 5"
+              onClick={() => {
+                setStreamError('');
+                setPiForceConnect(true);
+                setStreamKey((k) => k + 1);
+              }}
+              style={{ fontSize: '12px', padding: '6px 10px' }}
+            >
+              <RefreshCw size={13} />
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', fontSize: '12px', alignItems: 'center' }}>
@@ -1319,105 +1087,56 @@ export default function AmrCameraPanel({ robot, live = null }) {
         }}
       >
         {/* Live feed */}
-        <div style={{ border: '1px solid rgba(148,163,184,0.35)', borderRadius: '10px', padding: '10px' }}>
+        <div style={{ border: '1px solid var(--line)', borderRadius: '8px', padding: '10px', background: 'var(--surface)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '12px' }}>
-            <strong>Camera tầng 3</strong>
-            {sourceMode === 'browser' && (
+            <strong>Camera tầng 3 (Pi 5)</strong>
+          </div>
+
+          {!piStreamActive ? (
+            <div className="camera-placeholder" style={{ minHeight: '210px' }}>
+              <Camera size={24} />
+              <strong>
+                {streamError
+                  ? `Chưa kết nối được ${cleanPiUrl}/stream`
+                  : 'AMR-01 đang ngoại tuyến — Tạm dừng luồng camera Pi 5'}
+              </strong>
+              <span style={{ fontSize: '12px' }}>
+                {streamError
+                  ? 'Kiểm tra webcam đã cắm vào Pi 5 và camera_stream.py đang chạy cổng 8081.'
+                  : 'Tự động quét tạm ngưng để tránh gửi lỗi 503 khi robot chưa bật. Bấm nút bên dưới nếu camera Pi 5 đã chạy riêng.'}
+              </span>
               <button
                 type="button"
                 className="secondary-button"
-                onClick={browserCamOn ? stopBrowserCam : openBrowserCam}
-                style={{ fontSize: '12px', padding: '4px 10px' }}
-              >
-                {browserCamOn ? 'Tắt camera' : 'Mở camera USB'}
-              </button>
-            )}
-          </div>
-
-          {sourceMode === 'pi' ? (
-            !piStreamActive ? (
-              <div className="camera-placeholder" style={{ minHeight: '210px' }}>
-                <Camera size={24} />
-                <strong>
-                  {streamError
-                    ? `Chưa kết nối được ${cleanPiUrl}/stream`
-                    : 'AMR-01 đang ngoại tuyến — Tạm dừng luồng camera Pi 5'}
-                </strong>
-                <span style={{ fontSize: '12px' }}>
-                  {streamError
-                    ? 'Kiểm tra webcam đã cắm vào Pi 5 và camera_stream.py đang chạy cổng 8081.'
-                    : 'Tự động quét tạm ngưng để tránh gửi lỗi 503 khi robot chưa bật. Bấm nút bên dưới nếu camera Pi 5 đã chạy riêng.'}
-                </span>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => {
-                    setStreamError('');
-                    setPiForceConnect(true);
-                    setStreamKey((k) => k + 1);
-                  }}
-                  style={{ fontSize: '12px', padding: '5px 10px', marginTop: '4px' }}
-                >
-                  Thử kết nối camera Pi 5
-                </button>
-              </div>
-            ) : (
-              <div style={{ position: 'relative', width: '100%', background: '#0f172a', borderRadius: '8px', overflow: 'hidden' }}>
-                <img
-                  key={streamKey}
-                  src={`${cleanPiUrl}/stream`}
-                  alt="Live webcam tầng 3 AMR-01"
-                  onError={() => setStreamError('offline')}
-                  style={{ display: 'block', width: '100%', maxHeight: '260px', objectFit: 'contain' }}
-                />
-              </div>
-            )
-          ) : (
-            <>
-              <div
-                style={{
-                  position: 'relative',
-                  display: browserCamOn ? 'block' : 'none',
-                  width: '100%',
-                  background: '#0f172a',
-                  borderRadius: '8px',
-                  overflow: 'hidden',
+                onClick={() => {
+                  setStreamError('');
+                  setPiForceConnect(true);
+                  setStreamKey((k) => k + 1);
                 }}
+                style={{ fontSize: '12px', padding: '5px 10px', marginTop: '4px' }}
               >
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  style={{
-                    display: 'block',
-                    width: '100%',
-                    maxHeight: '260px',
-                    objectFit: 'contain',
-                  }}
-                />
-              </div>
-              {!browserCamOn && (
-                <div className="camera-placeholder" style={{ minHeight: '210px' }}>
-                  <Camera size={24} />
-                  <strong>Chưa mở camera USB máy tính</strong>
-                  <span style={{ fontSize: '12px' }}>Bấm &quot;Mở camera USB&quot; để xem trực tiếp.</span>
-                </div>
-              )}
-            </>
+                Thử kết nối camera Pi 5
+              </button>
+            </div>
+          ) : (
+            <div style={{ position: 'relative', width: '100%', background: '#0f172a', borderRadius: '8px', overflow: 'hidden' }}>
+              <img
+                key={streamKey}
+                src={`${API_BASE}/cv/amr-camera/stream?t=${streamKey}`}
+                alt="Live webcam tầng 3 AMR-01"
+                onError={() => setStreamError('offline')}
+                style={{ display: 'block', width: '100%', maxHeight: '260px', objectFit: 'contain' }}
+              />
+            </div>
           )}
 
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '10px' }}>
             <button
               type="button"
               className="secondary-button"
-              disabled={busy || (sourceMode === 'pi' && !piStreamActive) || (sourceMode === 'browser' && !browserCamOn)}
-              title={
-                sourceMode === 'pi' && !piStreamActive
-                  ? 'Camera Pi 5 chưa kết nối'
-                  : (sourceMode === 'browser' && !browserCamOn ? 'Hãy bấm Mở camera USB trước' : undefined)
-              }
-              onClick={() => (sourceMode === 'pi' ? runPiCapture(false) : runBrowserCapture(false))}
+              disabled={busy || !piStreamActive}
+              title={!piStreamActive ? 'Camera Pi 5 chưa kết nối' : undefined}
+              onClick={() => runPiCapture(false)}
               style={{ flex: '1 1 150px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
             >
               <ScanSearch size={15} />
@@ -1426,14 +1145,7 @@ export default function AmrCameraPanel({ robot, live = null }) {
             <button
               type="button"
               className="primary-button"
-              disabled={
-                busy
-                || Boolean(activeTask)
-                || robotMoving
-                || !amrOnline
-                || (sourceMode === 'pi' && !piStreamActive)
-                || (sourceMode === 'browser' && !browserCamOn)
-              }
+              disabled={busy || Boolean(activeTask) || robotMoving || !amrOnline || !piStreamActive}
               title={
                 !amrOnline
                   ? 'AMR-01 đang ngoại tuyến'
@@ -1441,7 +1153,7 @@ export default function AmrCameraPanel({ robot, live = null }) {
                     ? 'Đang có nhiệm vụ chưa hoàn tất / chưa xác minh'
                     : (robotMoving ? 'Robot đang di chuyển — đợi xe dừng hẳn trước khi giao chuyến mới' : undefined)
               }
-              onClick={() => (sourceMode === 'pi' ? runPiCapture(true) : runBrowserCapture(true))}
+              onClick={() => runPiCapture(true)}
               style={{ flex: '1 1 150px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', whiteSpace: 'nowrap' }}
             >
               <Navigation size={15} />
@@ -1455,7 +1167,7 @@ export default function AmrCameraPanel({ robot, live = null }) {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px', fontSize: '12px' }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
               <strong>Kết quả nhận diện (CV Ver3)</strong>
-              {autoScan && !activeTask && !robotMoving && (sourceMode === 'browser' ? browserCamOn : piStreamActive) && (
+              {autoScan && !activeTask && !robotMoving && piStreamActive && (
                 <span
                   style={{
                     fontSize: '11px',

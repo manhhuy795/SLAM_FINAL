@@ -307,7 +307,6 @@ export default function Robots({
         <aside className="panel robot-list-panel">
           <div className="section-header">
             <div className="section-title-group">
-              <span className="section-indicator section-indicator--orange" />
               <h2>Danh sách robot</h2>
             </div>
 
@@ -429,7 +428,7 @@ export default function Robots({
             <RobotTab
               active={tab === 'camera'}
               onClick={() => setTab('camera')}
-              label={robot.robot_type === 'AMR' ? 'Camera AI' : 'Camera'}
+              label="Camera AI"
             />
             <RobotTab active={tab === 'diagnostics'} onClick={() => setTab('diagnostics')} label="Chẩn đoán" />
           </div>

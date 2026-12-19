@@ -8,8 +8,10 @@ import Header from "./shared/ui/Header";
 import Sidebar, { PAGE_IDS } from "./shared/ui/Sidebar";
 import PageHeader from "./shared/ui/PageHeader";
 import NavigationPanel from "./features/robots/amr/NavigationPanel";
+import FleetTestSuiteCard from "./features/robots/shared/FleetTestSuiteCard";
 import RobotStatus from "./features/robots/shared/RobotStatus";
 import FleetPage from "./features/robots/shared/FleetPage";
+import UnifiedCameraPage from "./features/robots/shared/UnifiedCameraPage";
 import ActiveTasks from "./features/dashboard/ActiveTasks";
 import WarehouseMap from "./features/map/WarehouseMap";
 import DashboardSidePanel from "./features/dashboard/DashboardSidePanel";
@@ -46,7 +48,7 @@ function readNavigation() {
   if (page === 'robots' && params.get('tab') === 'fleet') page = 'fleet';
   return {
     page: PAGES.has(page) ? page : 'dashboard',
-    robotCode: page === 'robots' ? params.get('robot') : null,
+    robotCode: (page === 'robots' || page === 'camera') ? params.get('robot') : null,
     robotTab: page === 'robots' ? params.get('tab') : null,
   };
 }
@@ -82,8 +84,8 @@ export default function App() {
     if (activePage === "navigation") setNavigationMounted(true);
   }, [activePage]);
 
-  const [backendOnline, setBackendOnline] =
-    useState(false);
+  // null until the first load answers, so the offline banner does not flash on start-up
+  const [backendOnline, setBackendOnline] = useState(null);
 
   const [robots, setRobots] = useState([]);
   const [tasks, setTasks] = useState([]);
@@ -229,14 +231,14 @@ export default function App() {
     if (!window.dispatchEvent(new Event("planning:before-leave", { cancelable: true }))) return;
     const url = new URL(window.location.href);
     url.searchParams.set('page', page);
-    if (page === 'robots' && robotCode) url.searchParams.set('robot', robotCode);
+    if ((page === 'robots' || page === 'camera') && robotCode) url.searchParams.set('robot', robotCode);
     else url.searchParams.delete('robot');
     if (page === 'robots' && robotTab) url.searchParams.set('tab', robotTab);
     else url.searchParams.delete('tab');
     if (url.href !== window.location.href) window.history.pushState(null, '', url);
     setNavigation({
       page,
-      robotCode: page === 'robots' ? robotCode : null,
+      robotCode: (page === 'robots' || page === 'camera') ? robotCode : null,
       robotTab: page === 'robots' ? robotTab : null,
     });
     setSidebarOpen(false);
@@ -285,17 +287,18 @@ export default function App() {
 
         {activePage === "dashboard" && (
           <main className="dashboard-grid">
+            <h1 className="visually-hidden">Tổng quan</h1>
             <section className="dashboard-main-column" aria-label="Robot và bản đồ">
               <RobotStatus
                 onRobotDetails={(code) => handleNavigate('robots', code)}
                 onOpenFleet={() => handleNavigate('fleet')}
-                onOpenCamera={(code) => handleNavigate('robots', code, 'camera')}
+                onOpenCamera={(code) => handleNavigate('camera', code || 'AMR-01')}
               />
               <WarehouseMap />
               <ActiveTasks
                 operatorId={operator?.id ?? null}
                 amrLiveOnline={amrLiveOnline}
-                onOpenCamera={(robotCode) => handleNavigate('robots', robotCode || 'AMR-01', 'camera')}
+                onOpenCamera={(robotCode) => handleNavigate('camera', robotCode || 'AMR-01')}
               />
             </section>
 
@@ -345,7 +348,18 @@ export default function App() {
 
         {activePage === "fleet" && (
           <main className="page-content">
-            <FleetPage />
+            <FleetPage onOpenCamera={(code) => handleNavigate('camera', code || 'AMR-01')} />
+          </main>
+        )}
+
+        {activePage === "camera" && (
+          <main className="page-content">
+            <UnifiedCameraPage
+              robots={robots}
+              amrLiveOnline={amrLiveOnline}
+              initialRobot={navigation.robotCode || 'AMR-01'}
+              onSelectRobot={(code) => handleNavigate('camera', code)}
+            />
           </main>
         )}
 
@@ -366,6 +380,7 @@ export default function App() {
                 </div>
                 <div className="navigation-controls">
                   <NavigationPanel onReferencePathChange={setNavRefPath} />
+                  {activePage === "navigation" && <FleetTestSuiteCard defaultOpen />}
                 </div>
               </div>
             </div>

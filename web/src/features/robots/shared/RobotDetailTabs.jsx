@@ -5,7 +5,7 @@ import {
   Radio,
 } from 'lucide-react';
 
-import UsbCameraPreview from '../agv/UsbCameraPreview';
+import AgvCameraAiPanel from '../agv/AgvCameraAiPanel';
 import AmrCameraPanel from '../amr/AmrCameraPanel';
 import { InfoCard, InfoRow } from './RobotSharedPrimitives';
 import {
@@ -97,10 +97,14 @@ export function RobotCamera({ robot, live = null }) {
   return (
     <div className="robot-detail-content">
       <section className="robot-info-section">
-        <h3>Camera hàng hóa {robot.robot_type === 'AMR' ? '— tầng 3 (CV Ver3, tự giao kệ)' : ''}</h3>
+        <h3>
+          Camera hàng hóa {robot.robot_type === 'AMR'
+            ? '— tầng 3 (Pi 5 · CV Ver3)'
+            : '— PhoneCameraAGV (LINE-01 · CV Ver3)'}
+        </h3>
 
         {robot.robot_type === 'LINE' ? (
-          <UsbCameraPreview />
+          <AgvCameraAiPanel />
         ) : (
           <AmrCameraPanel robot={robot} live={live} />
         )}

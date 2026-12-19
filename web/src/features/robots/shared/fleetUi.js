@@ -100,6 +100,25 @@ export function getFleetQueue(fleet) {
       detail: queued.waiting_for ? `Chờ ${getFleetRobotName(queued.waiting_for)} rời trạm` : 'Chờ trạm trống',
     });
   }
+  const route = fleet?.amr_route;
+  if (route?.goal) {
+    const vias = (route.legs || []).filter((leg) => leg.code !== route.goal).length;
+    if (route.hold) {
+      items.push({
+        key: 'route',
+        level: 'warning',
+        label: `${AMR_CODE} chờ cạnh line`,
+        detail: `${AGV_CODE} chạy qua xong thì tự đi tiếp tới ${route.goal}`,
+      });
+    } else if (vias > 0) {
+      items.push({
+        key: 'route',
+        level: 'info',
+        label: `${AMR_CODE} đi vòng ngoài line → ${route.goal}`,
+        detail: `Né line của ${AGV_CODE}, qua ${vias} điểm trung gian`,
+      });
+    }
+  }
   const pending = fleet?.pending_agv_command;
   if (pending?.cmd) {
     items.push({

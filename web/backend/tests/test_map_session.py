@@ -3,7 +3,7 @@ import unittest
 from uuid import uuid4
 from unittest.mock import patch
 
-import test_saved_maps as maps_test
+from tests import test_saved_maps as maps_test
 from app.services.map_session import MapSession
 
 

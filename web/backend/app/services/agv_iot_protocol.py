@@ -10,7 +10,9 @@ import hashlib
 import hmac
 import math
 import os
+import re
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -40,6 +42,67 @@ def is_agv_auth_required() -> bool:
 
 def get_agv_robot_code() -> str:
     return (os.getenv("AGV_IOT_ROBOT_CODE") or "LINE-01").strip() or "LINE-01"
+
+
+def load_agv_env_defaults_at_startup(
+    dotenv_path: Optional[Path] = None,
+    secrets_header_path: Optional[Path] = None,
+) -> Dict[str, bool]:
+    """Populate AGV auth/command env vars at server startup (read-only; never overrides explicit env).
+
+    Search order for AGV_DEVICE_TOKEN and AGV_HMAC_SECRET:
+      1. Already-set process environment variables.
+      2. Local SLAM_KLTN_FINAL web/backend/.env (if present).
+      3. Read-only fallback to F:/AGV_IoT/include/secrets.h (if present; never modified).
+    """
+    backend_root = Path(__file__).resolve().parents[2]
+    env_file = dotenv_path or (backend_root / ".env")
+    if env_file.is_file():
+        try:
+            for raw_line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key in {
+                    "AGV_DEVICE_TOKEN",
+                    "WRMS_AGV_TOKEN",
+                    "AGV_HMAC_SECRET",
+                    "AGV_IOT_REQUIRE_AUTH",
+                    "WRMS_AGV_ENABLE_COMMANDS",
+                } and not os.getenv(key):
+                    os.environ[key] = val
+        except OSError:
+            pass
+
+    if not get_agv_device_token() or not get_agv_hmac_secret():
+        hdr_path = secrets_header_path or Path(
+            os.getenv("AGV_SECRETS_FILE", r"F:\AGV_IoT\include\secrets.h")
+        )
+        if hdr_path.is_file():
+            try:
+                content = hdr_path.read_text(encoding="utf-8", errors="ignore")
+                if not get_agv_device_token():
+                    m_tok = re.search(r'#define\s+AGV_DEVICE_TOKEN_CFG\s+"([^"]+)"', content)
+                    if m_tok:
+                        os.environ["AGV_DEVICE_TOKEN"] = m_tok.group(1)
+                if not get_agv_hmac_secret():
+                    m_sec = re.search(r'#define\s+AGV_HMAC_SECRET_CFG\s+"([^"]+)"', content)
+                    if m_sec:
+                        os.environ["AGV_HMAC_SECRET"] = m_sec.group(1)
+            except OSError:
+                pass
+
+    if not os.getenv("WRMS_AGV_ENABLE_COMMANDS"):
+        os.environ["WRMS_AGV_ENABLE_COMMANDS"] = "1"
+
+    return {
+        "device_token_configured": bool(get_agv_device_token()),
+        "hmac_secret_configured": bool(get_agv_hmac_secret()),
+        "commands_enabled": os.getenv("WRMS_AGV_ENABLE_COMMANDS") == "1",
+    }
 
 
 def compute_hmac_hex32(raw_bytes: bytes, secret: str) -> str:

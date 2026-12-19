@@ -215,7 +215,6 @@ export default function DashboardSidePanel({
       <section className="panel alerts-panel">
         <div className="section-header">
           <div className="section-title-group">
-            <span className="section-indicator section-indicator--amber" />
 
             <h2>
               Cảnh báo cần chú ý
@@ -302,104 +301,9 @@ export default function DashboardSidePanel({
       </section>
 
 
-      <section className="panel recent-events-panel">
-        <div className="section-header">
-          <div className="section-title-group">
-            <span className="section-indicator section-indicator--orange" />
-
-            <h2>
-              Sự kiện gần đây
-            </h2>
-          </div>
-
-          <span className="section-caption mono">
-            Nhật ký vận hành
-          </span>
-        </div>
-
-
-        <div className="event-list">
-          {loading && (
-            <div className="event-item">
-              <p>
-                Đang tải sự kiện...
-              </p>
-            </div>
-          )}
-
-
-          {!loading &&
-            events.length === 0 && (
-              <div className="event-item">
-                <p>
-                  Chưa có sự kiện.
-                </p>
-              </div>
-            )}
-
-
-          {!loading &&
-            events.map((event) => {
-              const tone =
-                getEventTone(
-                  event.event_type
-                );
-
-              return (
-                <div
-                  key={event.id}
-                  className={
-                    tone
-                      ? `event-item event-item--${tone}`
-                      : 'event-item'
-                  }
-                >
-                  <div className="event-item-topline">
-                    <strong>
-                      {formatTime(
-                        event.created_at
-                      )}
-                    </strong>
-
-                    <span>
-                      {getEventSource(
-                        event,
-                        robotCodes
-                      )}
-                    </span>
-                  </div>
-
-                  <p>
-                    {event.message}
-                  </p>
-                </div>
-              );
-            })}
-        </div>
-
-
-        <div className="event-footer">
-          <button
-            className="text-link"
-            type="button"
-            onClick={() =>
-              onNavigate?.('history')
-            }
-          >
-            Xem toàn bộ lịch sử
-          </button>
-
-          <span>
-            Đang hiển thị {events.length} sự kiện
-          </span>
-        </div>
-      </section>
-
-
       <section className="panel task-summary-panel">
         <div className="section-header">
           <div className="section-title-group">
-            <span className="section-indicator section-indicator--orange" />
 
             <h2>
               Nhiệm vụ hôm nay
@@ -486,6 +390,99 @@ export default function DashboardSidePanel({
               </span>
             </div>
           )}
+        </div>
+      </section>
+
+
+      <section className="panel recent-events-panel">
+        <div className="section-header">
+          <div className="section-title-group">
+
+            <h2>
+              Sự kiện gần đây
+            </h2>
+          </div>
+
+          <span className="section-caption mono">
+            Nhật ký vận hành
+          </span>
+        </div>
+
+
+        <div className="event-list">
+          {loading && (
+            <div className="event-item">
+              <p>
+                Đang tải sự kiện...
+              </p>
+            </div>
+          )}
+
+
+          {!loading &&
+            events.length === 0 && (
+              <div className="event-item">
+                <p>
+                  Chưa có sự kiện.
+                </p>
+              </div>
+            )}
+
+
+          {!loading &&
+            events.map((event) => {
+              const tone =
+                getEventTone(
+                  event.event_type
+                );
+
+              return (
+                <div
+                  key={event.id}
+                  className={
+                    tone
+                      ? `event-item event-item--${tone}`
+                      : 'event-item'
+                  }
+                >
+                  <div className="event-item-topline">
+                    <strong>
+                      {formatTime(
+                        event.created_at
+                      )}
+                    </strong>
+
+                    <span>
+                      {getEventSource(
+                        event,
+                        robotCodes
+                      )}
+                    </span>
+                  </div>
+
+                  <p>
+                    {event.message}
+                  </p>
+                </div>
+              );
+            })}
+        </div>
+
+
+        <div className="event-footer">
+          <button
+            className="text-link"
+            type="button"
+            onClick={() =>
+              onNavigate?.('history')
+            }
+          >
+            Xem toàn bộ lịch sử
+          </button>
+
+          <span>
+            Đang hiển thị {events.length} sự kiện
+          </span>
         </div>
       </section>
     </>

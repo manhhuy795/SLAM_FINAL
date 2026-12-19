@@ -36,6 +36,14 @@ logs/benchmarks/
 CLAUDE.md
 .agents/
 
+# Local TLS certs & runtime camera pairing state
+web/backend/certs/
+web/backend/data/phone_camera_devices.json
+web/backend/data/agv_camera.json
+web/backend/data/fleet_test_reports/
+web/backend/data/task_proofs/
+web/test-results/
+
 # OS / IDE / Logs
 .DS_Store
 Thumbs.db

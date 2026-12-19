@@ -3,7 +3,7 @@ import hmac
 import os
 from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
@@ -38,6 +38,7 @@ from app.services.robot_command import (
     build_robot_command_response,
 )
 from app.services.task_executor import TaskExecutorError, task_executor
+from app.services.task_proof_storage import resolve_proof_image_file
 from app.services.agv_mission_adapter import agv_mission_adapter
 from app.services.agv_mission_store import AgvMissionConflict
 from app.services.agv_vision import (
@@ -155,11 +156,13 @@ def build_task_response(row):
 
 
 def build_proof_response(proof: TaskProof):
+    has_file = resolve_proof_image_file(proof.image_path) is not None
     return {
         "id": proof.id,
         "task_id": proof.task_id,
         "proof_type": proof.proof_type,
         "image_path": proof.image_path,
+        "image_url": f"/api/tasks/{proof.task_id}/proofs/{proof.id}/image" if has_file else None,
         "verification_status": proof.verification_status,
         "confirmed_by": proof.confirmed_by,
         "captured_at": proof.captured_at,
@@ -1233,3 +1236,27 @@ def get_task_proofs(
         build_proof_response(proof)
         for proof in proofs
     ]
+
+
+@router.get("/{task_id}/proofs/{proof_id}/image")
+def get_task_proof_image(
+    task_id: int,
+    proof_id: int,
+    db: Session = Depends(get_db),
+):
+    proof = db.scalar(
+        select(TaskProof).where(
+            TaskProof.id == proof_id,
+            TaskProof.task_id == task_id,
+        )
+    )
+    if proof is None:
+        raise HTTPException(status_code=404, detail="Proof not found")
+    file_path = resolve_proof_image_file(proof.image_path)
+    if file_path is None:
+        raise HTTPException(status_code=404, detail="Proof image file not found")
+    return Response(
+        content=file_path.read_bytes(),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
