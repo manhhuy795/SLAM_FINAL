@@ -779,7 +779,6 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
     <section className="panel navigation-panel">
       <div className="section-header">
         <div className="section-title-group">
-          <span className="section-indicator section-indicator--orange" />
           <h2>Điều hướng Nav2</h2>
         </div>
         <span className={`online-badge ${status?.nav2_online ? "" : "online-badge--offline"}`}>
@@ -1017,25 +1016,28 @@ export default function NavigationPanel({ onReferencePathChange } = {}) {
           ))
         )}
 
-        <button className="primary-button" type="submit" disabled={navigateDisabled}>
-          {mode === "WAREHOUSE"
-            ? (selectedWarehouseRoute.isLoop
-              ? `Chạy ${repeatCount} vòng`
-              : selectedWarehouseRoute.isSuite ? "Chạy trọn bộ kiểm thử" : "Gửi robot đi")
-            : mode === "L_SHAPE"
-              ? `Chạy chữ L (${lForward || "1.0"} m → ${lRight || "0.6"} m)`
-              : mode === "SQUARE"
-                ? `Chạy hình vuông (${squareSide || "1.0"} m)`
-                : "Gửi robot đi"}
-        </button>
-        <button
-          className="danger-outline-button"
-          type="button"
-          onClick={handleCancel}
-          disabled={(!active && !squareRun.active) || busy}
-        >
-          Hủy điều hướng
-        </button>
+        {/* stays on screen while the route picker above scrolls */}
+        <div className="navigation-actions">
+          <button className="primary-button" type="submit" disabled={navigateDisabled}>
+            {mode === "WAREHOUSE"
+              ? (selectedWarehouseRoute.isLoop
+                ? `Chạy ${repeatCount} vòng`
+                : selectedWarehouseRoute.isSuite ? "Chạy trọn bộ kiểm thử" : "Gửi robot đi")
+              : mode === "L_SHAPE"
+                ? `Chạy chữ L (${lForward || "1.0"} m → ${lRight || "0.6"} m)`
+                : mode === "SQUARE"
+                  ? `Chạy hình vuông (${squareSide || "1.0"} m)`
+                  : "Gửi robot đi"}
+          </button>
+          <button
+            className="danger-outline-button"
+            type="button"
+            onClick={handleCancel}
+            disabled={(!active && !squareRun.active) || busy}
+          >
+            Hủy điều hướng
+          </button>
+        </div>
       </form>
 
       {validationMessage && (

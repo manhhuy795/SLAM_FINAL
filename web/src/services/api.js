@@ -1,10 +1,11 @@
 const defaultApiHost = typeof window === "undefined"
   ? "127.0.0.1"
   : window.location.hostname;
-const API_BASE_URL = (
+export const API_BASE = (
   import.meta.env.VITE_API_BASE_URL ||
   `http://${defaultApiHost}:8000/api`
 ).replace(/\/$/, "");
+const API_BASE_URL = API_BASE;
 
 
 async function request(path, options = {}) {
@@ -422,3 +423,61 @@ export const deleteMapStation = (mapName, stationId) => request(
   `${realMapPath(mapName)}/${encodeURIComponent(stationId)}`,
   { method: "DELETE" },
 );
+
+// ======================
+// 2-WAY WAREHOUSE OPERATIONS (PUTAWAY & MULTI-STOP PICKING)
+// ======================
+export const getOpsState = () => request("/ops/state");
+export const startPickingTrip = (data) => request("/ops/picking/start", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+export const verifyOpsTripStep = (tripId, formData = null) => request(
+  `/ops/trips/${encodeURIComponent(tripId)}/verify`,
+  formData ? { method: "POST", body: formData } : { method: "POST" },
+);
+export const overrideOpsTripStep = (tripId, data = {}) => request(
+  `/ops/trips/${encodeURIComponent(tripId)}/override`,
+  {
+    method: "POST",
+    body: JSON.stringify(data),
+  },
+);
+export const cancelOpsTrip = (tripId, data = {}) => request(
+  `/ops/trips/${encodeURIComponent(tripId)}/cancel`,
+  {
+    method: "POST",
+    body: JSON.stringify(data),
+  },
+);
+
+// ======================
+// LINE-01 CUSTOM ANDROID APP (PhoneCameraAGV)
+// ======================
+export const getPhoneCameraStatus = () => request("/phone-camera/status");
+export const createPhonePairingCode = (ttlSec = 300) => request("/phone-camera/pairing-code", {
+  method: "POST",
+  body: JSON.stringify({ ttl_sec: ttlSec }),
+});
+export const revokePhoneCameraDevice = (deviceId) => request(
+  `/phone-camera/devices/${encodeURIComponent(deviceId)}`,
+  { method: "DELETE" },
+);
+export const captureAndPredictPhoneCamera = (data = {}) => request("/phone-camera/capture-predict", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+
+// ======================
+// 1-CLICK 2-ROBOT AUTOMATED TEST SUITE
+// ======================
+export const getFleetTestState = () => request("/fleet/tests/state");
+export const startFleetTest = (data) => request("/fleet/tests/start", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
+export const stopFleetTest = (engageEstop = true) => request("/fleet/tests/stop", {
+  method: "POST",
+  body: JSON.stringify({ engage_estop: engageEstop }),
+});
+export const getFleetTestCsvUrl = (runId) => `${API_BASE}/fleet/tests/reports/${encodeURIComponent(runId)}/csv`;

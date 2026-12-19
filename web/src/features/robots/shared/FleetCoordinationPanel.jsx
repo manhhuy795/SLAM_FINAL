@@ -1,18 +1,28 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Bot,
+  Camera,
+  Check,
   Lock,
   OctagonAlert,
+  PackageMinus,
+  PackagePlus,
   Radio,
   ShieldCheck,
   Square,
   Unlock,
+  XCircle,
 } from 'lucide-react';
 
 import {
+  cancelOpsTrip,
   getFleetState,
+  getInventory,
+  getOpsState,
   sendFleetAmrCommand,
+  startPickingTrip,
   triggerFleetEstop,
 } from '../../../services/api';
 import { subscribeRealtime } from '../../../services/realtime';
@@ -27,18 +37,49 @@ import {
   getStationLocks,
 } from './fleetUi';
 import StationButtons from './StationButtons';
+import FleetTestSuiteCard from './FleetTestSuiteCard';
 import useFleetCommand from './useFleetCommand';
 
+const PICKING_RACKS = [
+  { code: 'DE_DO_1', label: 'Hình trụ', category: 'Điện tử' },
+  { code: 'DE_DO_2', label: 'Hộp chữ nhật', category: 'Cơ khí' },
+  { code: 'DE_DO_3', label: 'Lăng trụ tam giác', category: 'Dụng cụ' },
+];
 
-// Control column of the "Điều phối 2 Robot" page: 4-layer safety status, fleet E-STOP,
-// and one compact card per robot. Every command goes through FleetCoordinator.
-export default function FleetCoordinationPanel() {
+const PHASE_LABEL = {
+  DRIVING_TO_STOP: 'Đang chạy tới kệ',
+  WAITING_PICK_VERIFY: 'Chờ Camera AI xác nhận lấy hàng',
+  WAITING_UNLOAD_VERIFY: 'Chờ Camera AI xác nhận dỡ hàng',
+  RETURNING_HOME: 'Đang quay về HOME',
+  WAITING_HOME_UNLOAD: 'Đã về HOME — chờ dỡ khay',
+};
+
+// Operations Center column of "Điều phối 2 Robot":
+// 1. Calm 4-layer anti-collision strip + Fleet E-STOP
+// 2. 2-way Warehouse Operations (Order Picking multi-stop + Put-away via Camera AI)
+// 3. Live active trips of AMR-01 & LINE-01
+// 4. Manual 5-station controls collapsed under Technical / Testing mode
+export default function FleetCoordinationPanel({ onOpenCamera = null }) {
   const [fleet, setFleet] = useState(null);
+  const [opsState, setOpsState] = useState(null);
+  const [inventory, setInventory] = useState(null);
   const [loadError, setLoadError] = useState('');
+
+  // Operations Center form state
+  const [opMode, setOpMode] = useState('picking'); // 'picking' | 'putaway'
+  const [selectedRacks, setSelectedRacks] = useState(['DE_DO_1']);
+  const [robotChoice, setRobotChoice] = useState('auto'); // 'auto' | 'AMR-01' | 'LINE-01'
+  const [opsBusy, setOpsBusy] = useState(false);
+  const [opsFeedback, setOpsFeedback] = useState(null);
 
   const refresh = useCallback(async () => {
     try {
-      setFleet(await getFleetState());
+      const [fleetData, opsData] = await Promise.all([
+        getFleetState(),
+        getOpsState().catch(() => null),
+      ]);
+      setFleet(fleetData);
+      if (opsData) setOpsState(opsData);
       setLoadError('');
     } catch (err) {
       setLoadError(err?.message || 'Không tải được trạng thái điều phối.');
@@ -48,13 +89,23 @@ export default function FleetCoordinationPanel() {
 
   useEffect(() => {
     let active = true;
-    const load = () => getFleetState()
-      .then((data) => { if (active) { setFleet(data); setLoadError(''); } })
-      .catch((err) => { if (active) setLoadError(err?.message || 'Không tải được trạng thái điều phối.'); });
+    const load = () => {
+      getFleetState()
+        .then((data) => { if (active) { setFleet(data); setLoadError(''); } })
+        .catch((err) => { if (active) setLoadError(err?.message || 'Không tải được trạng thái điều phối.'); });
+      getOpsState()
+        .then((data) => { if (active && data) setOpsState(data); })
+        .catch(() => {});
+    };
     load();
-    const timer = window.setInterval(load, 1200);
+    getInventory().then((inv) => { if (active && inv) setInventory(inv); }).catch(() => {});
+
+    const timer = window.setInterval(load, 1500);
     const unsubscribe = subscribeRealtime((msg) => {
-      if (active && msg.type === 'FLEET_STATUS_UPDATED' && msg.data) setFleet(msg.data);
+      if (!active) return;
+      if (msg.type === 'FLEET_STATUS_UPDATED' && msg.data) setFleet(msg.data);
+      if (msg.type === 'OPS_STATE_UPDATED' && msg.data) setOpsState(msg.data);
+      if (msg.type === 'INVENTORY_UPDATED' && msg.data) setInventory(msg.data);
     });
     return () => {
       active = false;
@@ -62,6 +113,59 @@ export default function FleetCoordinationPanel() {
       unsubscribe();
     };
   }, []);
+
+  const stockByRack = useMemo(() => {
+    const map = {};
+    for (const item of inventory?.racks || inventory?.items || []) {
+      if (item?.code) map[item.code] = Number(item.stock_qty ?? 0);
+    }
+    return map;
+  }, [inventory]);
+
+  function toggleRack(code) {
+    setSelectedRacks((prev) => (
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    ));
+  }
+
+  async function handleStartPicking() {
+    if (selectedRacks.length === 0 || opsBusy) return;
+    setOpsBusy(true);
+    setOpsFeedback(null);
+    try {
+      const res = await startPickingTrip({
+        stations: selectedRacks,
+        robot: robotChoice,
+      });
+      if (res?.state) setOpsState(res.state);
+      const trip = res?.trip;
+      setOpsFeedback({
+        tone: 'ok',
+        text: trip
+          ? `Đã phát đơn lấy hàng ${trip.trip_id} cho ${trip.robot_code}: ${trip.route_stations.join(' → ')}`
+          : 'Đã phát đơn lấy hàng.',
+      });
+      refresh();
+    } catch (err) {
+      setOpsFeedback({ tone: 'bad', text: err?.message || 'Không thể phát đơn lấy hàng.' });
+    } finally {
+      setOpsBusy(false);
+    }
+  }
+
+  async function handleCancelTrip(tripId) {
+    if (!tripId || opsBusy) return;
+    setOpsBusy(true);
+    try {
+      const res = await cancelOpsTrip(tripId, { reason: 'operator_cancel_from_fleet' });
+      setOpsFeedback({ tone: 'warn', text: res?.message || `Đã hủy chuyến ${tripId}.` });
+      refresh();
+    } catch (err) {
+      setOpsFeedback({ tone: 'bad', text: err?.message || 'Không hủy chuyến được.' });
+    } finally {
+      setOpsBusy(false);
+    }
+  }
 
   if (!fleet) {
     return (
@@ -82,17 +186,23 @@ export default function FleetCoordinationPanel() {
   const amrQueued = fleet.queued_amr_command?.station || '';
   const amrOffline = !amr.connected;
   const amrReason = `${AMR_CODE} đang ngoại tuyến`;
+  const agvSpeedMps = agv.connected ? (Number(agv.speed || 0) / 100).toFixed(2) : null;
+
+  const activeTrips = opsState?.active_trips || [];
+  const routePreview = ['HOME', ...selectedRacks, 'HOME'];
 
   return (
     <div className="fleet-panel-stack">
-      {/* Layer status + fleet E-STOP */}
+      {/* 1. Calm 4-layer safety status + Fleet E-STOP */}
       <section className={`fleet-status fleet-status--${alert.level}`} aria-live="polite">
         <div className="fleet-status-main">
-          {alert.level === 'ok'
-            ? <ShieldCheck size={20} aria-hidden="true" />
-            : <AlertTriangle size={20} aria-hidden="true" />}
+          <span className={`fleet-status-icon fleet-status-icon--${alert.level}`}>
+            {alert.level === 'ok'
+              ? <ShieldCheck size={18} aria-hidden="true" />
+              : <AlertTriangle size={18} aria-hidden="true" />}
+          </span>
           <div>
-            <span className="fleet-status-label">Khoảng cách 2 xe</span>
+            <span className="fleet-status-label">Khoảng cách 2 xe · Chống va chạm 4 lớp</span>
             <strong className="fleet-status-distance mono">{formatPeerDistance(fleet.peer_distance_m)}</strong>
           </div>
           <button
@@ -115,7 +225,7 @@ export default function FleetCoordinationPanel() {
               className={`fleet-lock${owner ? ' fleet-lock--held' : ''}`}
               title={owner ? `${station} đang bị ${ownerName} giữ` : `${station} trống`}
             >
-              {owner ? <Lock size={12} aria-hidden="true" /> : <Unlock size={12} aria-hidden="true" />}
+              {owner ? <Lock size={11} aria-hidden="true" /> : <Unlock size={11} aria-hidden="true" />}
               <span className="mono">{station}</span>
               <small>{owner ? (owner === amr.robot_id || owner === AMR_CODE ? AMR_CODE : AGV_CODE) : 'trống'}</small>
             </span>
@@ -123,125 +233,354 @@ export default function FleetCoordinationPanel() {
         </div>
       </section>
 
-      {(feedback || loadError) && (
-        <div className={`fleet-feedback fleet-feedback--${loadError && !feedback ? 'warning' : feedback.level}`} role="status">
-          {feedback?.text || `Mất kết nối trạng thái điều phối: ${loadError}`}
+      {(feedback || loadError || opsFeedback) && (
+        <div
+          className={`ops-inline-msg ops-inline-msg--${
+            opsFeedback
+              ? opsFeedback.tone
+              : (loadError && !feedback ? 'warn' : (feedback?.level === 'danger' ? 'bad' : (feedback?.level === 'warning' ? 'warn' : 'ok')))
+          }`}
+          role="status"
+        >
+          <span>{opsFeedback?.text || feedback?.text || `Mất kết nối trạng thái điều phối: ${loadError}`}</span>
         </div>
       )}
 
-      {/* What the coordinator is holding back — the thing to watch during a two-robot test */}
-      <section className="panel fleet-queue">
-        <h3>Hàng đợi điều phối</h3>
-        {queue.length === 0 ? (
-          <p className="fleet-muted">Không có lệnh nào đang chờ — 2 xe chạy tự do.</p>
-        ) : (
-          <ul>
-            {queue.map((item) => (
-              <li key={item.key} className={`fleet-queue-item fleet-queue-item--${item.level}`}>
-                <strong>{item.label}</strong>
-                {item.detail && <span>{item.detail}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      {/* 2. Primary 2-Way Warehouse Operations Center */}
+      <section className="ops-card ops-creator-card">
+        <div className="ops-card-head">
+          <h3>Tạo chuyến vận hành kho</h3>
+          <span className="ops-meta-tag">2 chiều · Camera AI</span>
+        </div>
 
-      {/* AMR-01 */}
-      <section className="panel fleet-robot-card fleet-robot-card--amr">
-        <header className="fleet-robot-header">
-          <h3><Bot size={16} aria-hidden="true" />{AMR_CODE}</h3>
-          <span className={`online-badge ${amr.connected ? '' : 'online-badge--offline'}`}>
-            {amr.connected ? 'Trực tuyến' : 'Ngoại tuyến'}
-          </span>
-        </header>
-        <dl className="fleet-robot-facts">
-          <div><dt>Trạm → đích</dt><dd className="mono">{amr.station || '—'} → {amr.target_station || amrQueued || '—'}</dd></div>
-          <div><dt>Nav2</dt><dd className="mono">{amr.nav_state || 'OFFLINE'}</dd></div>
-          <div><dt>Tốc độ</dt><dd className="mono">{amr.connected ? `${Number(amr.linear_mps || 0).toFixed(2)} m/s` : '—'}</dd></div>
-          <div>
-            <dt>Vật cản LiDAR</dt>
-            <dd className="mono">{Number.isFinite(amr.nearest_obstacle_m) ? `${amr.nearest_obstacle_m.toFixed(2)} m` : '—'}</dd>
-          </div>
-        </dl>
-        <div className="fleet-controls">
-          <StationButtons
-            robotName={AMR_CODE}
-            current={amr.station}
-            target={amr.target_station}
-            queued={amrQueued}
-            disabled={amrOffline}
-            disabledReason={amrReason}
-            busyKey={busyKey}
-            keyPrefix="amr"
-            onSelect={(st) => run(`amr_${st}`, () => sendFleetAmrCommand({ action: 'goto_station', station: st }))}
-          />
-          <div className="fleet-actions">
+        <div className="ops-seg" role="tablist" aria-label="Chọn quy trình vận hành kho">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={opMode === 'picking'}
+            className={`ops-seg-btn${opMode === 'picking' ? ' ops-seg-btn--active' : ''}`}
+            onClick={() => setOpMode('picking')}
+          >
+            <PackageMinus size={14} aria-hidden="true" />
+            Lấy hàng về HOME (Kệ → HOME)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={opMode === 'putaway'}
+            className={`ops-seg-btn${opMode === 'putaway' ? ' ops-seg-btn--active' : ''}`}
+            onClick={() => setOpMode('putaway')}
+          >
+            <PackagePlus size={14} aria-hidden="true" />
+            Nhập kệ từ HOME (AI phân loại)
+          </button>
+        </div>
+
+        {opMode === 'picking' ? (
+          <div className="ops-form-body">
+            <div className="ops-field-label">Chọn 1 hoặc nhiều kệ cần gom hàng (theo thứ tự ghé):</div>
+            <div className="ops-rack-grid">
+              {PICKING_RACKS.map((rack) => {
+                const checked = selectedRacks.includes(rack.code);
+                const orderIdx = selectedRacks.indexOf(rack.code);
+                const qty = stockByRack[rack.code];
+                return (
+                  <button
+                    key={rack.code}
+                    type="button"
+                    className={`ops-rack-tile${checked ? ' ops-rack-tile--selected' : ''}`}
+                    aria-pressed={checked}
+                    onClick={() => toggleRack(rack.code)}
+                  >
+                    <div className="ops-rack-tile-top">
+                      <span className="ops-rack-code">{rack.code}</span>
+                      <span className={`ops-rack-check${checked ? ' ops-rack-check--on' : ''}`}>
+                        {checked ? (orderIdx + 1) : <Check size={11} aria-hidden="true" />}
+                      </span>
+                    </div>
+                    <strong>{rack.label}</strong>
+                    <span className="ops-rack-sub">
+                      {rack.category}{qty != null ? ` · tồn: ${qty}` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ops-route-preview">
+              <span className="ops-field-label">Lộ trình dự kiến</span>
+              <div className="ops-route-strip">
+                {routePreview.map((st, idx) => (
+                  <span key={`${st}-${idx}`} className="ops-route-node-wrap">
+                    {idx > 0 && <ArrowRight size={12} className="ops-route-arrow" aria-hidden="true" />}
+                    <span className={`ops-route-node${idx > 0 && idx < routePreview.length - 1 ? ' ops-route-node--active' : ''}`}>
+                      {st}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="ops-robot-select-row">
+              <span className="ops-field-label">Phân công robot</span>
+              <div className="ops-seg ops-seg--compact">
+                {[
+                  { id: 'auto', label: 'Tự động chọn xe rảnh' },
+                  { id: 'AMR-01', label: 'AMR-01' },
+                  { id: 'LINE-01', label: 'LINE-01' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`ops-seg-btn${robotChoice === opt.id ? ' ops-seg-btn--active' : ''}`}
+                    onClick={() => setRobotChoice(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="button"
-              className="secondary-button"
-              disabled={amrOffline || Boolean(busyKey)}
-              title={amrOffline ? amrReason : 'Hủy mục tiêu Nav2 hiện tại'}
-              onClick={() => run('amr_cancel', () => sendFleetAmrCommand({ action: 'cancel' }))}
+              className="primary-button ops-submit-btn"
+              disabled={opsBusy || selectedRacks.length === 0 || alert.bothOffline}
+              title={alert.bothOffline ? 'Cả 2 robot đang ngoại tuyến' : 'Gửi robot đi gom hàng theo lộ trình đã chọn'}
+              onClick={handleStartPicking}
             >
-              <Square size={14} aria-hidden="true" />
-              Hủy đi
+              <PackageMinus size={15} aria-hidden="true" />
+              {opsBusy ? 'Đang gửi lệnh…' : `Bắt đầu chuyến lấy hàng (${selectedRacks.length} kệ)`}
             </button>
-            {amr.estop_active ? (
+          </div>
+        ) : (
+          <div className="ops-form-body">
+            <p className="fleet-muted">
+              Đặt 1–2 kiện hàng lên khay robot tại trạm <strong>HOME</strong>. Camera AI sẽ tự phân loại
+              (<code>Hình trụ → DE_DO_1</code>, <code>Hộp chữ nhật → DE_DO_2</code>, <code>Lăng trụ → DE_DO_3</code>),
+              chặn vật thể lạ (OOD) và khóa tại kệ chờ xác nhận đã dỡ đúng hàng trước khi tự về HOME.
+            </p>
+            <div className="ops-putaway-links">
               <button
                 type="button"
                 className="primary-button"
-                disabled={amrOffline || Boolean(busyKey)}
-                onClick={() => run('amr_unlock', () => sendFleetAmrCommand({ action: 'release_estop' }))}
+                onClick={() => onOpenCamera?.('AMR-01')}
               >
-                <Unlock size={14} aria-hidden="true" />
-                Mở E-STOP
+                <Camera size={15} aria-hidden="true" />
+                Mở Camera AI — AMR-01 (Pi 5)
               </button>
-            ) : (
               <button
                 type="button"
-                className="danger-outline-button"
-                disabled={amrOffline || Boolean(busyKey)}
-                onClick={() => run('amr_estop', () => sendFleetAmrCommand({ action: 'estop' }))}
+                className="secondary-button"
+                onClick={() => onOpenCamera?.('LINE-01')}
               >
-                <Lock size={14} aria-hidden="true" />
-                Khóa E-STOP
+                <Camera size={15} aria-hidden="true" />
+                Mở Camera AI — LINE-01 (PhoneCameraAGV)
               </button>
-            )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 3. Live status & active trips of both robots */}
+      <section className="ops-card ops-active-card">
+        <div className="ops-card-head">
+          <h3>Trạng thái & Chuyến đang chạy</h3>
+          <span className="ops-meta-tag">{activeTrips.length} chuyến đang mở</span>
+        </div>
+
+        {/* Compact unified robot summary rows */}
+        <div className="ops-robot-rows">
+          <div className="ops-robot-row">
+            <div className="ops-robot-row-id">
+              <span className={`ops-dot ops-dot--${amr.connected ? 'ok' : 'neutral'}`} aria-hidden="true" />
+              <Bot size={15} aria-hidden="true" />
+              <strong>{AMR_CODE}</strong>
+              <span className="ops-robot-chip">{amr.station || '—'} → {amr.target_station || amrQueued || '—'}</span>
+            </div>
+            <div className="ops-robot-row-meta">
+              <span>{amr.connected ? `${Number(amr.linear_mps || 0).toFixed(2)} m/s` : 'Ngoại tuyến'}</span>
+              {onOpenCamera && (
+                <button type="button" className="ops-link-btn" onClick={() => onOpenCamera('AMR-01')}>
+                  Camera AI
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="ops-robot-row">
+            <div className="ops-robot-row-id">
+              <span className={`ops-dot ops-dot--${agv.connected ? 'ok' : 'neutral'}`} aria-hidden="true" />
+              <Radio size={15} aria-hidden="true" />
+              <strong>{AGV_CODE}</strong>
+              <span className="ops-robot-chip">{agv.station || '—'} → {agv.target_station || '—'}</span>
+            </div>
+            <div className="ops-robot-row-meta">
+              <span>
+                {agv.connected
+                  ? `${agvSpeedMps} m/s${Number(agv.voltage) > 0 ? ` · ${agv.battery_pct ?? '—'}%` : ''}`
+                  : 'Ngoại tuyến'}
+              </span>
+              {onOpenCamera && (
+                <button type="button" className="ops-link-btn" onClick={() => onOpenCamera('LINE-01')}>
+                  Camera AI
+                </button>
+              )}
+            </div>
           </div>
         </div>
-      </section>
 
-      {/* LINE-01 (AGV_Ver2) */}
-      <section className="panel fleet-robot-card fleet-robot-card--agv">
-        <header className="fleet-robot-header">
-          <h3><Radio size={16} aria-hidden="true" />{AGV_CODE} <small>({agv.robot_id || AGV_DEVICE_ID})</small></h3>
-          <span className={`online-badge ${agv.connected ? '' : 'online-badge--offline'}`}>
-            {agv.connected ? 'Trực tuyến' : 'Ngoại tuyến'}
-          </span>
-        </header>
-        <dl className="fleet-robot-facts">
-          <div><dt>Trạm → đích</dt><dd className="mono">{agv.station || '—'} → {agv.target_station || '—'}</dd></div>
-          <div><dt>Trạng thái</dt><dd className="mono">{agv.state || 'OFFLINE'}</dd></div>
-          <div><dt>Tốc độ</dt><dd className="mono">{agv.connected ? `${Number(agv.speed || 0).toFixed(1)} cm/s` : '—'}</dd></div>
-          <div>
-            <dt>Pin</dt>
-            <dd className="mono">{agv.connected && Number(agv.voltage) > 0 ? `${agv.battery_pct ?? '—'}% · ${agv.voltage} V` : '—'}</dd>
+        {/* Active 2-way trips */}
+        {activeTrips.length === 0 ? (
+          <p className="fleet-muted">Chưa có chuyến vận hành nào đang chạy — chọn kệ ở trên để bắt đầu.</p>
+        ) : (
+          <div className="ops-trip-list">
+            {activeTrips.map((trip) => (
+              <div
+                key={trip.trip_id}
+                className={`ops-trip-item${trip.waiting_verify ? ' ops-trip-item--waiting' : ''}`}
+              >
+                <div className="ops-trip-item-head">
+                  <strong>
+                    {trip.trip_id} · {trip.robot_code} · {trip.mode === 'PICKING' ? 'Lấy hàng' : 'Nhập kệ'}
+                  </strong>
+                  <span className="ops-meta-tag">{PHASE_LABEL[trip.phase] || trip.phase}</span>
+                </div>
+                <div className="ops-route-strip">
+                  {(trip.route_stations || []).map((st, idx) => (
+                    <span key={`${trip.trip_id}-${st}-${idx}`} className="ops-route-node-wrap">
+                      {idx > 0 && <span className="ops-route-arrow">→</span>}
+                      <span className={`ops-route-node${st === trip.target_station && idx > 0 ? ' ops-route-node--active' : ''}`}>
+                        {st}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+                <div className="ops-trip-item-actions">
+                  <button
+                    type="button"
+                    className={trip.waiting_verify ? 'primary-button' : 'secondary-button'}
+                    onClick={() => onOpenCamera?.(trip.robot_code)}
+                  >
+                    <Camera size={14} aria-hidden="true" />
+                    {trip.waiting_verify ? 'Mở Camera AI xác nhận' : 'Xem Camera AI'}
+                  </button>
+                  <button
+                    type="button"
+                    className="danger-outline-button"
+                    disabled={opsBusy}
+                    onClick={() => handleCancelTrip(trip.trip_id)}
+                  >
+                    <XCircle size={14} aria-hidden="true" />
+                    Hủy chuyến
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
-        </dl>
-        <AgvQuickControls
-          connected={Boolean(agv.connected)}
-          station={agv.station}
-          target={agv.target_station}
-          busyKey={busyKey}
-          onRun={run}
-        />
+        )}
+
+        {/* Coordinator anti-collision queue (only highlighted when active) */}
+        {queue.length > 0 && (
+          <div className="ops-queue-box">
+            <strong>Đang nhường / hàng đợi chống va chạm</strong>
+            <ul>
+              {queue.map((item) => (
+                <li key={item.key} className={`fleet-queue-item fleet-queue-item--${item.level}`}>
+                  <strong>{item.label}</strong>
+                  {item.detail && <span>{item.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
+      {/* 4. 1-Click Automated 2-Robot Collision Avoidance & Full Rotation Test Suite */}
+      <FleetTestSuiteCard bothOnline={Boolean(amr.connected && agv.connected)} />
+
+      {/* 5. Manual 5-station controls collapsed for engineering / testing */}
+      <details className="fleet-tech ops-manual-drawer">
+        <summary>Điều khiển thủ công từng trạm (chế độ kỹ thuật / kiểm thử)</summary>
+        <div className="ops-manual-stack">
+          <div className="ops-manual-block">
+            <header className="fleet-robot-header">
+              <h4><Bot size={15} aria-hidden="true" /> {AMR_CODE}</h4>
+              <span className="ops-meta-tag">
+                {amr.connected ? `${amr.nav_state || 'IDLE'} · ${Number(amr.linear_mps || 0).toFixed(2)} m/s` : 'Ngoại tuyến'}
+              </span>
+            </header>
+            <StationButtons
+              robotName={AMR_CODE}
+              current={amr.station}
+              target={amr.target_station}
+              queued={amrQueued}
+              disabled={amrOffline}
+              disabledReason={amrReason}
+              busyKey={busyKey}
+              keyPrefix="amr"
+              onSelect={(st) => run(`amr_${st}`, () => sendFleetAmrCommand({ action: 'goto_station', station: st }))}
+            />
+            <div className="fleet-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                disabled={amrOffline || Boolean(busyKey)}
+                onClick={() => run('amr_cancel', () => sendFleetAmrCommand({ action: 'cancel' }))}
+              >
+                <Square size={14} aria-hidden="true" />
+                Hủy đi
+              </button>
+              {amr.estop_active ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={amrOffline || Boolean(busyKey)}
+                  onClick={() => run('amr_unlock', () => sendFleetAmrCommand({ action: 'release_estop' }))}
+                >
+                  <Unlock size={14} aria-hidden="true" />
+                  Mở E-STOP
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="danger-outline-button"
+                  disabled={amrOffline || Boolean(busyKey)}
+                  onClick={() => run('amr_estop', () => sendFleetAmrCommand({ action: 'estop' }))}
+                >
+                  <Lock size={14} aria-hidden="true" />
+                  Khóa E-STOP
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="ops-manual-block">
+            <header className="fleet-robot-header">
+              <h4><Radio size={15} aria-hidden="true" /> {AGV_CODE} <small>({agv.robot_id || AGV_DEVICE_ID})</small></h4>
+              <span className="ops-meta-tag">
+                {agv.connected
+                  ? `${agv.state || 'IDLE'} · ${agvSpeedMps} m/s${Number(agv.voltage) > 0 ? ` · ${agv.battery_pct ?? '—'}%` : ''}`
+                  : 'Ngoại tuyến'}
+              </span>
+            </header>
+            <AgvQuickControls
+              connected={Boolean(agv.connected)}
+              station={agv.station}
+              target={agv.target_station}
+              busyKey={busyKey}
+              onRun={run}
+            />
+          </div>
+        </div>
+      </details>
+
+      {/* 5. Safety thresholds */}
       <details className="fleet-tech">
-        <summary>Thông số kỹ thuật (ngưỡng an toàn & kết nối)</summary>
+        <summary>Thông số kỹ thuật (ngưỡng chống va chạm & kết nối)</summary>
         <dl>
           <div><dt>Nhường đường (AMR dừng)</dt><dd className="mono">≤ {thresholds.yield_m ?? 0.46} m</dd></div>
           <div><dt>Nguy hiểm</dt><dd className="mono">≤ {thresholds.critical_m ?? 0.4} m</dd></div>
+          <div><dt>AGV phanh sớm làn trước</dt><dd className="mono">≤ {thresholds.agv_lane_stop_m ?? 0.72} m</dd></div>
           <div><dt>AGV dừng ngay</dt><dd className="mono">≤ {thresholds.agv_immediate_stop_m ?? 0.36} m</dd></div>
           <div><dt>Chạy tiếp</dt><dd className="mono">≥ {thresholds.resume_m ?? 0.54} m</dd></div>
           <div><dt>Bán kính ngã tư CENTER</dt><dd className="mono">{thresholds.center_mutex_m ?? 0.35} m</dd></div>

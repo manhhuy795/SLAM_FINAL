@@ -302,7 +302,6 @@ export default function ActiveTasks({
     <section className="panel active-tasks-panel">
       <div className="section-header">
         <div className="section-title-group">
-          <span className="section-indicator section-indicator--orange" />
 
           <h2>Nhiệm vụ đang chạy</h2>
 
@@ -313,9 +312,6 @@ export default function ActiveTasks({
           </span>
         </div>
 
-        <span className="section-caption">
-          Vòng đời & Tiến độ
-        </span>
       </div>
 
 
@@ -323,14 +319,10 @@ export default function ActiveTasks({
         <table className="task-table">
           <thead>
             <tr>
-              <th>ID</th>
-              <th>Sản phẩm</th>
+              <th>Nhiệm vụ</th>
               <th>Robot</th>
-              <th>Điểm lấy hàng</th>
-              <th>Điểm đến</th>
+              <th>Lộ trình</th>
               <th>Trạng thái</th>
-              <th>Tiến độ</th>
-              <th>ETA</th>
 
               <th className="text-right">
                 Thao tác
@@ -342,7 +334,7 @@ export default function ActiveTasks({
           <tbody>
             {loading && (
               <tr>
-                <td colSpan="9">
+                <td colSpan="5">
                   Đang tải nhiệm vụ...
                 </td>
               </tr>
@@ -351,7 +343,7 @@ export default function ActiveTasks({
 
             {!loading && error && (
               <tr>
-                <td colSpan="9">
+                <td colSpan="5">
                   Không thể tải nhiệm vụ: {error}
                 </td>
               </tr>
@@ -362,7 +354,7 @@ export default function ActiveTasks({
               !error &&
               activeTasks.length === 0 && (
                 <tr>
-                  <td colSpan="9">
+                  <td colSpan="5">
                     Hiện không có nhiệm vụ đang thực hiện.
                   </td>
                 </tr>
@@ -380,76 +372,23 @@ export default function ActiveTasks({
 
                 return (
                   <tr key={task.id}>
-                    <td className="task-id">
-                      {task.task_code}
+                    <td className="cell-stack">
+                      <span className="task-id">{task.task_code}</span>
+                      <small>{task.product_code} {task.product_name}</small>
                     </td>
 
+                    <td>{task.robot_code ?? 'Chưa gán'}</td>
+
+                    <td>{task.pickup_location_code} → {task.dropoff_location_code}</td>
 
                     <td>
-                      {task.product_code}{' '}
-                      {task.product_name}
-                    </td>
-
-
-                    <td>
-                      <span
-                        className={
-                          `robot-cell robot-cell--${view.robotTone}`
-                        }
-                      >
-                        <span aria-hidden="true">
-                          {view.marker}
-                        </span>{' '}
-
-                        {task.robot_code ??
-                          'Chưa gán'}
-                      </span>
-                    </td>
-
-
-                    <td>
-                      {task.pickup_location_code}
-                    </td>
-
-
-                    <td>
-                      {task.dropoff_location_code}
-                    </td>
-
-
-                    <td
-                      className={
-                        `stage-text stage-text--${view.stageTone}`
-                      }
-                    >
-                      {view.stage}
-                    </td>
-
-
-                    <td>
+                      <span className={`stage-text stage-text--${view.stageTone}`}>{view.stage}</span>
                       <div className="progress-cell">
-                        <div
-                          className="progress-track"
-                          aria-hidden="true"
-                        >
-                          <div
-                            className="progress-bar"
-                            style={{
-                              width:
-                                `${task.progress}%`,
-                            }}
-                          />
+                        <div className="progress-track" aria-hidden="true">
+                          <div className="progress-bar" style={{ width: `${task.progress}%` }} />
                         </div>
-
-                        <strong>
-                          {task.progress}%
-                        </strong>
+                        <strong>{task.progress}%</strong>
                       </div>
-                    </td>
-
-
-                    <td className="eta-cell">
-                      —
                     </td>
 
 
@@ -459,24 +398,21 @@ export default function ActiveTasks({
                           (() => {
                             const assignedRobot = task.robot_id !== null ? robotById.get(task.robot_id) : null;
                             const assignedOffline = Boolean(assignedRobot && !isRobotOnline(assignedRobot));
+                            const blockedReason = task.robot_id === null
+                              ? 'Chưa gán robot'
+                              : (assignedOffline ? `${task.robot_code || 'Robot'} đang ngoại tuyến` : null);
                             return (
-                              <button
-                                className="primary-button"
-                                type="button"
-                                disabled={
-                                  isProcessing ||
-                                  task.robot_id === null ||
-                                  assignedOffline
-                                }
-                                title={
-                                  task.robot_id === null
-                                    ? 'Chưa gán robot cho nhiệm vụ'
-                                    : (assignedOffline ? `${task.robot_code || 'Robot'} đang ngoại tuyến` : 'Bắt đầu nhiệm vụ')
-                                }
-                                onClick={() => handleStart(task)}
-                              >
-                                {isProcessing ? '...' : 'START'}
-                              </button>
+                              <>
+                                {blockedReason && <small className="task-action-hint">{blockedReason}</small>}
+                                <button
+                                  className="primary-button"
+                                  type="button"
+                                  disabled={isProcessing || Boolean(blockedReason)}
+                                  onClick={() => handleStart(task)}
+                                >
+                                  {isProcessing ? 'Đang gửi…' : 'Bắt đầu'}
+                                </button>
+                              </>
                             );
                           })()
                         ) : task.status === 'MOVING_TO_PICKUP' ||
@@ -493,10 +429,10 @@ export default function ActiveTasks({
                             }
                           >
                             {isProcessing
-                              ? '...'
+                              ? 'Đang gửi…'
                               : task.is_paused
                                 ? 'Tiếp tục'
-                                : 'Dừng'}
+                                : 'Tạm dừng'}
                           </button>
                         ) : task.status === 'ARRIVED_AT_PICKUP' ? (
                           (() => {
@@ -521,7 +457,7 @@ export default function ActiveTasks({
                                   disabled={isProcessing}
                                   onClick={() => handleAiVerify(task, 'PICKUP')}
                                 >
-                                  {isProcessing ? '...' : 'Quét AI nhận hàng'}
+                                  {isProcessing ? 'Đang quét…' : 'Quét AI nhận hàng'}
                                 </button>
                                 {onOpenCamera && (
                                   <button
@@ -558,7 +494,7 @@ export default function ActiveTasks({
                                   disabled={isProcessing}
                                   onClick={() => handleAiVerify(task, 'DELIVERY')}
                                 >
-                                  {isProcessing ? '...' : 'Quét AI dỡ hàng'}
+                                  {isProcessing ? 'Đang quét…' : 'Quét AI dỡ hàng'}
                                 </button>
                                 {onOpenCamera && (
                                   <button
@@ -633,19 +569,7 @@ function buildTaskViewModel(task) {
   }
 
 
-  const isLineRobot =
-    task.robot_code?.startsWith('LINE');
-
-
   return {
-    marker: isLineRobot
-      ? '◇'
-      : '○',
-
-    robotTone: isLineRobot
-      ? 'green'
-      : 'orange',
-
     stage,
     stageTone,
   };

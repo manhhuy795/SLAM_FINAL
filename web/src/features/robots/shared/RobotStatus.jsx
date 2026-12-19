@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, ScanSearch } from 'lucide-react';
+import { ArrowLeftRight, Bot, Route, ScanSearch } from 'lucide-react';
 
 import {
   getNavigationStatus,
@@ -14,7 +14,7 @@ import {
 } from '../../../services/realtime';
 import { getAgvState } from '../agv/agv';
 import { getRobotDisplayName } from './fleetUi';
-import { getRobotDescription } from './robotFormatters';
+import { getRobotDescription, getTaskStatusLabel } from './robotFormatters';
 import { TERMINAL_TASK_STATUSES } from '../../../shared/taskStatus';
 
 
@@ -213,14 +213,14 @@ export default function RobotStatus({ onRobotDetails, onOpenFleet = null, onOpen
                   }
                   aria-hidden="true"
                 >
-                  {view.marker}
+                  <view.Icon size={18} />
                 </div>
 
                 <div>
                   <div className="robot-name-row">
                     <h2>{view.id}</h2>
 
-                    <span className="online-badge">
+                    <span className={`online-badge ${view.online ? '' : 'online-badge--offline'}`}>
                       {view.online
                         ? 'Trực tuyến'
                         : 'Ngoại tuyến'}
@@ -235,7 +235,7 @@ export default function RobotStatus({ onRobotDetails, onOpenFleet = null, onOpen
 
             <div className="robot-kpis">
               <RobotKpi
-                label="Nhiệm vụ"
+                label="Trạng thái"
                 value={view.mission}
               />
 
@@ -252,33 +252,27 @@ export default function RobotStatus({ onRobotDetails, onOpenFleet = null, onOpen
             </div>
 
             <div className="robot-card-footer">
-              <div>
-                <span>
-                  Nhiệm vụ:{' '}
-
-                  <strong className="text-orange">
-                    {view.task}
-                  </strong>
-                </span>
-              </div>
-
+              <span>
+                Nhiệm vụ:{' '}
+                <strong>{view.task}</strong>
+              </span>
             </div>
 
             <div className="robot-card-actions">
               {robot.robot_type === 'AMR' && onOpenCamera && (
-                <button type="button" className="robot-card-action" onClick={() => onOpenCamera(robot.robot_code)}>
+                <button type="button" className="secondary-button" onClick={() => onOpenCamera(robot.robot_code)}>
                   <ScanSearch size={14} aria-hidden="true" />
                   Camera AI
                 </button>
               )}
               {onOpenFleet && (
-                <button type="button" className="robot-card-action" onClick={onOpenFleet}>
+                <button type="button" className="secondary-button" onClick={onOpenFleet}>
                   <ArrowLeftRight size={14} aria-hidden="true" />
                   Điều phối 2 xe
                 </button>
               )}
-              <button type="button" className="text-link" onClick={() => onRobotDetails(robot.robot_code)}>
-                Xem chi tiết robot
+              <button type="button" className="secondary-button" aria-label={`Xem chi tiết robot ${view.id}`} onClick={() => onRobotDetails(robot.robot_code)}>
+                Chi tiết
               </button>
             </div>
           </article>
@@ -329,17 +323,15 @@ function buildRobotViewModel(
         ? 'green'
         : 'orange',
 
-    marker:
-      robot.robot_type === 'LINE'
-        ? '◇'
-        : '○►',
+    Icon: robot.robot_type === 'LINE' ? Route : Bot,
 
     online: robot.robot_type === 'LINE' ? (agvConnected ?? false) : amrOnline,
 
-    mission: activeTask?.status
-      ?? (robot.robot_type === 'AMR' && amrOnline
+    mission: activeTask
+      ? getTaskStatusLabel(activeTask.status)
+      : robot.robot_type === 'AMR' && amrOnline
         ? (navStatus?.state && navStatus.state !== 'IDLE' ? `Nav2: ${navStatus.state}` : 'Sẵn sàng')
-        : 'N/A'),
+        : 'Không kết nối',
 
     target: activeTask ? getTaskTarget(activeTask) : (amrNavGoal ?? '—'),
 

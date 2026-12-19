@@ -328,11 +328,10 @@ function LocationsTable({
                   <td>
                     <span className="table-location">
                       <MapPin size={13} />
-
-                      {location.name}
+                      <span>{location.name}</span>
                     </span>
 
-                    <small>
+                    <small className="table-location-type">
                       {getLocationTypeLabel(
                         location.location_type
                       )}

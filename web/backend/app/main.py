@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 
 from app.api.routes.robots import router as robots_router
 from app.api.routes.agv import router as agv_router
@@ -30,10 +30,12 @@ from app.api.routes.inventory import router as inventory_router
 from app.api.routes.fleet import router as fleet_router, ws_router as fleet_ws_router
 from app.api.routes.agv_iot import router as agv_iot_router, ws_router as agv_iot_ws_router
 from app.services.inventory import ensure_location_inventory_columns
+from app.services.agv_iot_protocol import load_agv_env_defaults_at_startup
 
 
 @asynccontextmanager
 async def lifespan(app):
+    load_agv_env_defaults_at_startup()
     ensure_location_inventory_columns(engine)
     SavedMap.__table__.create(bind=engine, checkfirst=True)
     PlanningLayer.__table__.create(bind=engine, checkfirst=True)
@@ -43,8 +45,14 @@ async def lifespan(app):
     AgvClassRackPolicy.__table__.create(bind=engine, checkfirst=True)
     AgvVisionJob.__table__.create(bind=engine, checkfirst=True)
     AgvVisionCapture.__table__.create(bind=engine, checkfirst=True)
-    if inspect(engine).has_table("robots"):
+    inspector = inspect(engine)
+    if inspector.has_table("robots"):
         AgvMissionConfig.__table__.create(bind=engine, checkfirst=True)
+    if inspector.has_table("robot_status"):
+        # Clear stale online flags persisted from a previous server run so UI never shows
+        # phantom "Online" badges before live telemetry arrives in this session.
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE robot_status SET online = 0"))
     yield
 
 
@@ -163,5 +171,13 @@ app.include_router(agv_iot_router)
 app.include_router(agv_iot_ws_router)
 
 from app.api.routes.vision_test import router as vision_test_router
+from app.api.routes.ops import router as ops_router, agv_camera_router
+from app.api.routes.phone_camera_agv import router as phone_camera_router, ws_router as phone_camera_ws_router
+from app.api.routes.fleet_tests import router as fleet_tests_router
 app.include_router(vision_test_router, prefix="/api")
 app.include_router(cv_router, prefix="/api")
+app.include_router(ops_router, prefix="/api")
+app.include_router(agv_camera_router, prefix="/api")
+app.include_router(fleet_tests_router, prefix="/api")
+app.include_router(phone_camera_router)
+app.include_router(phone_camera_ws_router)

@@ -322,7 +322,6 @@ export default function WarehouseMap({ referencePath = null } = {}) {
     <section className="panel map-panel" aria-label={mapTitle}>
       <div className="section-header map-section-header">
         <div className="section-title-group">
-          <span className="section-indicator section-indicator--orange" />
 
           <h2>{mapTitle}</h2>
 
@@ -332,38 +331,8 @@ export default function WarehouseMap({ referencePath = null } = {}) {
               : `${(fallbackBounds.maxX - fallbackBounds.minX).toFixed(1)} × ${(fallbackBounds.maxY - fallbackBounds.minY).toFixed(1)} m`}
           </span>
         </div>
-
-
-        <div className="map-legend">
-          <Legend
-            tone="orange"
-            label="AMR-01"
-          />
-
-          <Legend
-            tone="green"
-            label="LINE-01 (AGV_Ver2)"
-          />
-
-          <Legend
-            tone="rack"
-            label="Vị trí / Kệ"
-          />
-
-          {showRestrictedLegend && (
-            <Legend
-              tone="amber"
-              label="Khu vực hạn chế"
-            />
-          )}
-        </div>
       </div>
 
-
-      {showAdvancedMapTools && (
-        <SavedMapControls onBusyChange={setMapSourceBusy} locked={editingMap} mode={mapMode} onModeChange={setMapMode} map={savedMap} onMapChange={setSavedMap} />
-      )}
-      {showAdvancedMapTools && mapMode === "saved" && view.map && <SavedMapNavigation key={"nav-"+view.map.id} map={view.map} navigation={navigationStatus} onSession={setMapSession} disabled={editingMap || mapSourceBusy} />}
       <div className="map-status-row">
         <SlamStatusStrip status={visibleSlamStatus} />
         <div className="map-toolbar-actions">
@@ -391,17 +360,6 @@ export default function WarehouseMap({ referencePath = null } = {}) {
           )}
         </div>
       </div>
-      {mapMode === 'live' && view.map && (
-        <ul className="map-key" aria-label="Chú thích lớp bản đồ">
-          {Array.isArray(referencePath) && referencePath.length > 1 && (
-            <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
-          )}
-          <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
-          {arenaVisible && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
-          {realMaps.activeMapName && <li>Map <strong>{realMaps.activeMapName}</strong> · {realMaps.stations.length} trạm · {(realMaps.slamMode || '—').toUpperCase()}</li>}
-          {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
-        </ul>
-      )}
       {realMapTools && (
         <div className="map-toolbar real-map-toolbar">
           <span className="map-toolbar-label">Tương tác bản đồ:</span>
@@ -433,8 +391,48 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         <SlamMap {...view} path={null} trail={poseTrail} referencePath={referencePath} arenaOverlay={arenaVisible ? WAREHOUSE_ARENA_OVERLAY : null} scanPoints={showLidarScan ? activeScanPoints : null}
           stations={mapStations} draft={realMapTools ? mapInteraction.draft : null} interaction={realMapTools ? mapInteraction.interaction : null} agvPose={liveFleetAgv} />
       ) : (
-      <FallbackWarehouseMap locations={locations} robots={robots} tasks={tasks} />
+      <FallbackWarehouseMap locations={locations} robots={robots} tasks={tasks} agvPose={liveFleetAgv} />
       )}
+      <div className="map-legend-row">
+        <div className="map-legend">
+          <Legend
+            tone="orange"
+            label="AMR-01"
+          />
+
+          <Legend
+            tone="green"
+            label="LINE-01 (AGV_Ver2)"
+          />
+
+          <Legend
+            tone="rack"
+            label="Vị trí / Kệ"
+          />
+
+          {showRestrictedLegend && (
+            <Legend
+              tone="amber"
+              label="Khu vực hạn chế"
+            />
+          )}
+        </div>
+        {mapMode === 'live' && view.map && (
+          <ul className="map-key" aria-label="Chú thích lớp bản đồ">
+            {Array.isArray(referencePath) && referencePath.length > 1 && (
+              <li><span className="map-key-swatch map-key-swatch--plan" />Đường dự kiến ({referencePath.length - 1} đoạn)</li>
+            )}
+            <li><span className="map-key-swatch map-key-swatch--trail" />Đường đã đi ({poseTrail.length} điểm)</li>
+            {arenaVisible && <li><span className="map-key-swatch map-key-swatch--arena" />Sa bàn 1.455 × 1.625 m</li>}
+            {realMaps.activeMapName && <li>Map <strong>{realMaps.activeMapName}</strong> · {realMaps.stations.length} trạm · {(realMaps.slamMode || '—').toUpperCase()}</li>}
+            {showLidarScan && <li><span className="map-key-swatch map-key-swatch--scan" />Điểm LiDAR ({activeScanPoints?.points?.length ?? 0})</li>}
+          </ul>
+        )}
+      </div>
+      {showAdvancedMapTools && (
+        <SavedMapControls onBusyChange={setMapSourceBusy} locked={editingMap} mode={mapMode} onModeChange={setMapMode} map={savedMap} onMapChange={setSavedMap} />
+      )}
+      {showAdvancedMapTools && mapMode === "saved" && view.map && <SavedMapNavigation key={"nav-"+view.map.id} map={view.map} navigation={navigationStatus} onSession={setMapSession} disabled={editingMap || mapSourceBusy} />}
     </section>
   );
 }

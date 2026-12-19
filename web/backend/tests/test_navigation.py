@@ -23,6 +23,20 @@ class NavigationStateTests(unittest.TestCase):
         self.assertEqual(state.get_status()["state"], "SUCCEEDED")
         self.assertIsNone(state.get_path())
 
+    def test_goal_never_reported_on_is_offered_again(self):
+        # The bridge claims a goal while still busy with the previous one and drops it.
+        state = NavigationState()
+        created = state.create_goal(1.0, 2.0, 0.5)
+        self.assertEqual(state.claim_pending()["id"], created["command_id"])
+        self.assertIsNone(state.claim_pending())
+        state._pending["claimed_at"] -= 3.5
+        again = state.claim_pending()
+        self.assertEqual(again["id"], created["command_id"])
+        # Once the bridge reports on it, it is not offered again.
+        state.set_status(created["command_id"], {"state": "NAVIGATING"})
+        state._pending["claimed_at"] -= 3.5
+        self.assertIsNone(state.claim_pending())
+
     def test_location_metadata_is_kept_with_goal(self):
         state = NavigationState()
         status = state.create_goal(0.5, 0.0, 0.0, {
@@ -45,6 +59,7 @@ class NavigationStateTests(unittest.TestCase):
 
     def test_cancel_targets_active_goal(self):
         state = NavigationState()
+        state.set_nav2_online(True)
         goal = state.create_goal(1.0, 0.0, 0.0)
         state.claim_pending()
         state.set_status(goal["command_id"], {"state": "NAVIGATING"})
@@ -66,8 +81,20 @@ class NavigationStateTests(unittest.TestCase):
         next_goal = state.create_goal(1.0, 0.0, 0.0)
         self.assertEqual(state.claim_pending()["id"], next_goal["command_id"])
 
+    def test_cancel_when_nav2_offline_force_clears_active_goal(self):
+        state = NavigationState()
+        goal = state.create_goal(1.0, 0.0, 0.0)
+        state.claim_pending()
+        state.set_status(goal["command_id"], {"state": "NAVIGATING"})
+
+        cancel = state.create_cancel()
+        self.assertEqual(cancel["state"], "CANCELLED")
+        self.assertFalse(cancel["cancel_requested"])
+        self.assertIsNone(state.claim_pending())
+
     def test_rejected_cancel_keeps_goal_active_and_allows_retry(self):
         state = NavigationState()
+        state.set_nav2_online(True)
         goal = state.create_goal(0.5, 0.0, 0.0)
         state.claim_pending()
         state.create_cancel()
@@ -91,6 +118,37 @@ class NavigationStateTests(unittest.TestCase):
                 "frame_id": "map", "poses": [{"x": 0.5, "y": 0.0}],
             })
         self.assertIsNone(state.get_path())
+
+    def test_create_cancel_non_force_clear_is_idempotent(self):
+        state = NavigationState()
+        state.set_nav2_online(True)
+        goal = state.create_goal(0.5, 0.0, 0.0)
+        state.claim_pending()
+        state.set_status(goal["command_id"], {"state": "NAVIGATING"})
+        st1 = state.create_cancel()
+        self.assertEqual(st1["state"], "NAVIGATING")
+        self.assertTrue(st1["cancel_requested"])
+        # Concurrent coordinator cancel with force_clear=False must not wipe the running goal
+        st2 = state.create_cancel(force_clear=False)
+        self.assertEqual(st2["state"], "NAVIGATING")
+        self.assertTrue(st2["cancel_requested"])
+
+    def test_stale_cancel_on_dropped_sending_goal_expires(self):
+        from app.services.navigation import CANCEL_STALE_SEC
+        state = NavigationState()
+        state.set_nav2_online(True)
+        state.create_goal(0.5, 0.0, 0.0)
+        state.claim_pending()  # busy bridge dropped this SENDING goal
+        state.create_cancel(force_clear=False)
+        state.claim_pending()  # bridge also dropped CANCEL because id didn't match
+        state._pending["claimed_at"] -= CANCEL_STALE_SEC + 0.1
+        reaped = state.reap_stale_cancel()
+        self.assertIsNotNone(reaped)
+        self.assertEqual(reaped["state"], "CANCELLED")
+        self.assertFalse(reaped["cancel_requested"])
+        # Backend can now dispatch the next goal cleanly
+        next_goal = state.create_goal(1.0, 0.0, 0.0)
+        self.assertEqual(state.claim_pending()["id"], next_goal["command_id"])
 
 
 if __name__ == "__main__":

@@ -81,6 +81,7 @@ class TaskProofOut(BaseModel):
     task_id: int
     proof_type: ProofType
     image_path: str
+    image_url: str | None = None
     verification_status: VerificationStatus
     confirmed_by: int | None
     captured_at: datetime

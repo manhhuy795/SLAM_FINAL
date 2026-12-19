@@ -12,24 +12,30 @@ import {
 } from '../../services/realtime';
 
 
-const EVENT_TYPES = [
-  'TASK_CREATED',
-  'TASK_STATUS_CHANGED',
-  'TASK_FAILED',
-  'TASK_COMPLETED',
-  'TASK_PROOF_CREATED',
-  'TASK_PICKUP_CONFIRMED',
-  'TASK_DELIVERY_CONFIRMED',
-  'ROBOT_STATUS_UPDATED',
-  'ROBOT_COMMAND_CREATED',
-  'ROBOT_COMMAND_ACKNOWLEDGED',
-  'ROBOT_COMMAND_FAILED',
-  'ALERT_CREATED',
-  'ALERT_REPEATED',
-  'ALERT_ACKNOWLEDGED',
-  'ALERT_RESOLVED',
-  'SAFE_STOP_REQUESTED',
-];
+const EVENT_TYPE_LABELS = {
+  OPS_TRIP_STARTED: 'Bắt đầu chuyến vận hành',
+  OPS_STOP_VERIFIED: 'AI xác nhận tại kệ',
+  OPS_TRIP_COMPLETED: 'Hoàn tất chuyến vận hành',
+  OPS_TRIP_CANCELLED: 'Hủy chuyến vận hành',
+  TASK_CREATED: 'Tạo nhiệm vụ',
+  TASK_STATUS_CHANGED: 'Đổi trạng thái nhiệm vụ',
+  TASK_FAILED: 'Nhiệm vụ thất bại',
+  TASK_COMPLETED: 'Hoàn thành nhiệm vụ',
+  TASK_PROOF_CREATED: 'Ghi nhận bằng chứng ảnh',
+  TASK_PICKUP_CONFIRMED: 'Xác nhận đã lấy hàng',
+  TASK_DELIVERY_CONFIRMED: 'Xác nhận đã giao hàng',
+  ROBOT_STATUS_UPDATED: 'Cập nhật trạng thái robot',
+  ROBOT_COMMAND_CREATED: 'Gửi lệnh cho robot',
+  ROBOT_COMMAND_ACKNOWLEDGED: 'Robot xác nhận lệnh',
+  ROBOT_COMMAND_FAILED: 'Lệnh robot thất bại',
+  ALERT_CREATED: 'Tạo cảnh báo mới',
+  ALERT_REPEATED: 'Cảnh báo lặp lại',
+  ALERT_ACKNOWLEDGED: 'Đã tiếp nhận cảnh báo',
+  ALERT_RESOLVED: 'Đã xử lý cảnh báo',
+  SAFE_STOP_REQUESTED: 'Yêu cầu dừng khẩn cấp',
+};
+
+const EVENT_TYPES = Object.keys(EVENT_TYPE_LABELS);
 
 
 export default function History() {
@@ -207,7 +213,7 @@ export default function History() {
             <option value="all">Mọi loại sự kiện</option>
             {EVENT_TYPES.map((eventType) => (
               <option key={eventType} value={eventType}>
-                {eventType}
+                {EVENT_TYPE_LABELS[eventType] || eventType}
               </option>
             ))}
           </select>
@@ -284,6 +290,9 @@ function decorateEvent(event) {
 
 
 function getEventTypeLabel(eventType) {
+  if (EVENT_TYPE_LABELS[eventType]) {
+    return EVENT_TYPE_LABELS[eventType];
+  }
   if (eventType.startsWith('TASK_')) {
     return 'Nhiệm vụ';
   }

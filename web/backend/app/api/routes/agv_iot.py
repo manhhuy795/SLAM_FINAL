@@ -178,6 +178,13 @@ def _ingest_esp32_telemetry(
     broadcasts.append(("AGV_TELEMETRY_UPDATED", agv_runtime.get(robot_code, _commands_enabled())))
     broadcasts.append(("FLEET_STATUS_UPDATED", fleet_coordinator.get_state()))
 
+    from app.services.warehouse_ops import warehouse_ops
+    ops_changed, ops_retry_cmd = warehouse_ops.on_agv_telemetry()
+    if ops_retry_cmd is not None and effects.get("agv_cmd") is None:
+        effects["agv_cmd"] = ops_retry_cmd
+    if ops_changed:
+        broadcasts.append(("OPS_STATE_UPDATED", warehouse_ops.get_state()))
+
     return ack_packet, effects, broadcasts
 
 

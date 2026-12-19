@@ -3,6 +3,7 @@ import {
   BellRing,
   Bot,
   Boxes,
+  Camera,
   ClipboardList,
   History,
   LayoutDashboard,
@@ -35,6 +36,7 @@ export const navGroups = [
     items: [
       { id: 'robots', label: 'Đội robot', icon: Bot },
       { id: 'fleet', label: 'Điều phối 2 Robot', icon: ArrowLeftRight },
+      { id: 'camera', label: 'Camera AI', icon: Camera },
       { id: 'navigation', label: 'Điều hướng & kiểm thử', icon: Navigation },
       { id: 'ai-testing', label: 'Nhận diện hàng hóa', icon: ScanSearch },
     ],

@@ -8,9 +8,14 @@ import tempfile
 import unittest
 
 BACKEND = Path(__file__).resolve().parents[1]
+DEMO_FINAL_YAML = BACKEND.parents[1] / "demo" / "final" / "warehouse_line_web_v3.yaml"
 
 
 class DemoImportTest(unittest.TestCase):
+    @unittest.skipUnless(
+        DEMO_FINAL_YAML.exists(),
+        f"Bundled demo dataset not present: {DEMO_FINAL_YAML}",
+    )
     def test_fresh_import_repeat_and_preserve_edited_planning(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / "demo.db"

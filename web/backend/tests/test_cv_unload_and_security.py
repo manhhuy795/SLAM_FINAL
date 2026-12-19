@@ -77,12 +77,17 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
 
         self._prev_override = app.dependency_overrides.get(get_db)
         app.dependency_overrides[get_db] = _override_get_db
+        from app.services import task_proof_storage
+        self._prev_proofs_dir = task_proof_storage.TASK_PROOFS_DIR
+        task_proof_storage.TASK_PROOFS_DIR = Path(self._tmpdir.name) / "task_proofs"
         self.client = TestClient(app)
         navigation_state.__init__()
         ros_state.__init__()
         cv_routes.reset_unload_streaks()
 
     def tearDown(self):
+        from app.services import task_proof_storage
+        task_proof_storage.TASK_PROOFS_DIR = self._prev_proofs_dir
         if self._prev_override is not None:
             app.dependency_overrides[get_db] = self._prev_override
         else:
@@ -203,6 +208,72 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
             with self.assertRaises(HTTPException) as ctx:
                 cv_routes._fetch_camera_snapshot()
         self.assertEqual(ctx.exception.status_code, 503)
+
+    def test_amr_camera_stream_proxy_is_ssrf_safe_and_validates_mjpeg(self):
+        captured_urls = []
+
+        class _FakeStreamResp:
+            def __init__(self, status_code, content_type, chunks=()):
+                self.status_code = status_code
+                self.is_redirect = 300 <= status_code < 400
+                self.headers = {"content-type": content_type}
+                self._chunks = list(chunks)
+                self.closed = False
+
+            async def aiter_bytes(self, chunk_size=16384):
+                for c in self._chunks:
+                    yield c
+
+            async def aclose(self):
+                self.closed = True
+
+        class _FakeAsyncClient:
+            def __init__(self, resp):
+                self._resp = resp
+                self.closed = False
+
+            def build_request(self, method, url):
+                captured_urls.append(url)
+                return (method, url)
+
+            async def send(self, req, stream=True):
+                return self._resp
+
+            async def aclose(self):
+                self.closed = True
+
+        # Valid MJPEG stream ignores client query params and streams bytes
+        ok_resp = _FakeStreamResp(
+            200,
+            "multipart/x-mixed-replace; boundary=frame",
+            [b"--frame\r\nContent-Type: image/jpeg\r\n\r\n\xff\xd8\xff\xd9\r\n"],
+        )
+        ok_client = _FakeAsyncClient(ok_resp)
+        with patch.object(cv_routes.httpx, "AsyncClient", return_value=ok_client):
+            resp = self.client.get(
+                "/api/cv/amr-camera/stream?camera_url=http://169.254.169.254/latest/meta-data"
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.headers["content-type"].startswith("multipart/x-mixed-replace"))
+        self.assertIn(b"\xff\xd8\xff\xd9", resp.content)
+        self.assertEqual(captured_urls, [f"{cv_routes.DEFAULT_AMR_CAMERA_URL}/stream"])
+        self.assertTrue(ok_resp.closed and ok_client.closed)
+
+        # Redirect must be rejected with 502
+        redir_resp = _FakeStreamResp(302, "text/plain")
+        redir_client = _FakeAsyncClient(redir_resp)
+        with patch.object(cv_routes.httpx, "AsyncClient", return_value=redir_client):
+            resp_r = self.client.get("/api/cv/amr-camera/stream")
+        self.assertEqual(resp_r.status_code, 502)
+        self.assertTrue(redir_resp.closed and redir_client.closed)
+
+        # Non-MJPEG Content-Type must be rejected with 502
+        html_resp = _FakeStreamResp(200, "text/html")
+        html_client = _FakeAsyncClient(html_resp)
+        with patch.object(cv_routes.httpx, "AsyncClient", return_value=html_client):
+            resp_h = self.client.get("/api/cv/amr-camera/stream")
+        self.assertEqual(resp_h.status_code, 502)
+        self.assertTrue(html_resp.closed and html_client.closed)
 
     def test_resolve_dispatch_blocks_any_needs_review_object_even_with_high_conf_sibling(self):
         rec = {
@@ -959,6 +1030,79 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
         self.assertIsInstance(captured[0].get("racks"), list)
         self.assertIn("total_stock", captured[0])
         self.assertEqual(captured[0]["total_stock"], 1)
+
+    def test_pickup_and_delivery_proof_images_auto_saved_and_served(self):
+        import tempfile
+        from pathlib import Path
+        from app.services import task_proof_storage
+
+        pickup_jpeg = b"\xff\xd8\xff\xe0PICKUP_PROOF\xff\xd9"
+        delivery_jpeg = b"\xff\xd8\xff\xe0DELIVERY_PROOF\xff\xd9"
+        self._bring_nav2_online()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            with patch.object(task_proof_storage, "TASK_PROOFS_DIR", tmp_path):
+                # Path traversal must always be rejected
+                self.assertIsNone(task_proof_storage.resolve_proof_image_file("../etc/passwd"))
+                self.assertIsNone(task_proof_storage.resolve_proof_image_file("sub/proof.jpg"))
+
+                # 1. Capture + auto_dispatch saves PICKUP proof image
+                with patch.object(cv_routes, "_fetch_camera_snapshot", return_value=pickup_jpeg), \
+                     patch.object(cv_routes, "_wait_capture_settle", return_value=None), \
+                     patch.object(
+                         cv_routes,
+                         "predict_image",
+                         return_value={
+                             "detected_objects": [
+                                 {"class_name": "rectangular_box", "confidence_percent": 94.0, "needs_review": False}
+                             ],
+                             "needs_review": False,
+                         },
+                     ):
+                    cap = self.client.post(
+                        "/api/cv/amr-camera/capture-predict",
+                        json={"auto_dispatch": True, "auto_navigate": True, "require_unload_verification": True},
+                    )
+                self.assertEqual(cap.status_code, 200, cap.text)
+                task_id = cap.json()["dispatch"]["task"]["id"]
+
+                proofs_after_pickup = self.client.get(f"/api/tasks/{task_id}/proofs").json()
+                pickup_proofs = [p for p in proofs_after_pickup if p["proof_type"] == "PICKUP"]
+                self.assertEqual(len(pickup_proofs), 1)
+                self.assertTrue(pickup_proofs[0]["image_url"])
+                img_p = self.client.get(pickup_proofs[0]["image_url"])
+                self.assertEqual(img_p.status_code, 200)
+                self.assertEqual(img_p.headers["content-type"], "image/jpeg")
+                self.assertEqual(img_p.content, pickup_jpeg)
+
+                # 2. Arrive at rack & verify unload -> saves DELIVERY proof image
+                cmd = self.client.get("/api/ros/navigation/command").json()
+                self.assertIsNotNone(cmd)
+                self.client.post(
+                    f"/api/ros/navigation/command/{cmd['id']}/status",
+                    json={"command_id": cmd["id"], "state": "SUCCEEDED"},
+                )
+                with patch.object(cv_routes, "_fetch_camera_snapshot", return_value=delivery_jpeg), \
+                     patch.object(cv_routes, "_wait_capture_settle", return_value=None), \
+                     patch.object(cv_routes, "UNLOAD_CONFIRM_DELAY_SEC", 0.0), \
+                     patch.object(
+                         cv_routes,
+                         "predict_image",
+                         return_value={"detected_objects": [], "needs_review": False},
+                     ):
+                    ver = self.client.post(f"/api/cv/tasks/{task_id}/verify-unload")
+                self.assertEqual(ver.status_code, 200, ver.text)
+                self.assertTrue(ver.json()["verified"])
+
+                proofs_after_delivery = self.client.get(f"/api/tasks/{task_id}/proofs").json()
+                delivery_proofs = [p for p in proofs_after_delivery if p["proof_type"] == "DELIVERY"]
+                self.assertEqual(len(delivery_proofs), 1)
+                self.assertTrue(delivery_proofs[0]["image_url"])
+                img_d = self.client.get(delivery_proofs[0]["image_url"])
+                self.assertEqual(img_d.status_code, 200)
+                self.assertEqual(img_d.headers["content-type"], "image/jpeg")
+                self.assertEqual(img_d.content, delivery_jpeg)
 
 
 if __name__ == "__main__":

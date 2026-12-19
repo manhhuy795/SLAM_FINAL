@@ -4,6 +4,14 @@ from time import time
 
 
 TERMINAL_STATES = {"SUCCEEDED", "FAILED", "CANCELLED", "REJECTED"}
+# A goal the bridge claimed but never reported on is offered again after this long. The bridge
+# drops a NAVIGATE_TO_POSE it claims while still busy with its previous goal (web_bridge_node.py
+# `_handle_navigation_command`), which left the backend in SENDING forever (fleet test Bài 2, 16/12).
+# Re-offering is harmless when the bridge did take it: it ignores a goal it is already running.
+GOAL_REDELIVER_SEC = 3.0
+# If the bridge claimed CANCEL for a SENDING goal it had dropped while busy, it stays silent
+# forever; expire that stale cancel after this window so SENDING + cancel_requested cannot deadlock.
+CANCEL_STALE_SEC = 5.0
 
 
 class NavigationState:
@@ -77,10 +85,13 @@ class NavigationState:
             }
             return deepcopy(self._status)
 
-    def create_cancel(self):
+    def create_cancel(self, force_clear=True):
         with self._lock:
             if self._status["state"] not in {"SENDING", "NAVIGATING"}:
                 raise ValueError("Navigation is not active")
+
+            if self._status.get("cancel_requested") and not force_clear:
+                return deepcopy(self._status)
 
             if (
                 self._status.get("cancel_requested")
@@ -115,11 +126,46 @@ class NavigationState:
             self._status["timestamp"] = time()
             return deepcopy(self._status)
 
+    def _expire_stale_cancel_locked(self):
+        if (
+            self._pending is not None
+            and self._pending.get("command") == "CANCEL"
+            and self._pending.get("claimed")
+            and self._status["state"] == "SENDING"
+            and self._status.get("cancel_requested")
+            and time() - float(self._pending.get("claimed_at") or 0.0) >= CANCEL_STALE_SEC
+        ):
+            self._pending = None
+            self._path = None
+            self._status["state"] = "CANCELLED"
+            self._status["cancel_requested"] = False
+            self._status["error_message"] = "Cancelled dropped SENDING goal after bridge silence"
+            self._status["timestamp"] = time()
+            return True
+        return False
+
+    def reap_stale_cancel(self):
+        with self._lock:
+            if self._expire_stale_cancel_locked():
+                return deepcopy(self._status)
+            return None
+
     def claim_pending(self):
         with self._lock:
-            if self._pending is None or self._pending.get("claimed"):
+            self._expire_stale_cancel_locked()
+            if self._pending is None:
                 return None
+            if self._pending.get("claimed"):
+                stale_goal = (
+                    self._pending["command"] == "NAVIGATE_TO_POSE"
+                    and self._status["state"] == "SENDING"
+                    and self._status["command_id"] == self._pending["id"]
+                    and time() - float(self._pending.get("claimed_at") or 0.0) >= GOAL_REDELIVER_SEC
+                )
+                if not stale_goal:
+                    return None
             self._pending["claimed"] = True
+            self._pending["claimed_at"] = time()
             return deepcopy(self._pending)
 
     def set_status(self, command_id, data):

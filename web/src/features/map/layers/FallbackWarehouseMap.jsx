@@ -14,7 +14,7 @@ import { TERMINAL_TASK_STATUSES } from '../../../shared/taskStatus';
 
 
 
-export default function FallbackWarehouseMap({ locations, robots, tasks }) {
+export default function FallbackWarehouseMap({ locations, robots, tasks, agvPose = null }) {
   const activeTasks = tasks.filter(
     (task) =>
       !TERMINAL_TASK_STATUSES.has(
@@ -23,10 +23,15 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
   );
 
 
+  const hasLiveAgv = Boolean(
+    agvPose
+    && Number.isFinite(Number(agvPose.x))
+    && Number.isFinite(Number(agvPose.y))
+  );
   const positionedRobots = robots.filter(canPlaceOnFallbackMap);
   const bounds = computeFallbackBounds(locations, positionedRobots);
   const unpositionedCount = robots.filter(robot => robot.robot_type !== 'LINE' && !canPlaceOnFallbackMap(robot)).length;
-  const uncalibratedAgvs = robots.filter(robot => robot.robot_type === 'LINE');
+  const uncalibratedAgvs = hasLiveAgv ? [] : robots.filter(robot => robot.robot_type === 'LINE');
 
   return (
       <div className="map-canvas warehouse-map-schematic">
@@ -113,6 +118,9 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
               )}
             />
           ))}
+
+          {/* AGV dò line (LINE-01 / AGV_Ver2) đã quy đổi sang hệ tọa độ sa bàn AMR */}
+          {hasLiveAgv && <LiveAgvMarker agvPose={agvPose} bounds={bounds} />}
         </svg>
 
 
@@ -120,7 +128,7 @@ export default function FallbackWarehouseMap({ locations, robots, tasks }) {
           <div className="map-telemetry-note" role="status">
             {unpositionedCount > 0 && <div>{unpositionedCount} robot chưa có dữ liệu vị trí</div>}
             {uncalibratedAgvs.map(robot => (
-              <div key={robot.id}>{robot.robot_code}: POSITION_UNKNOWN / UNCALIBRATED</div>
+              <div key={robot.id}>{robot.robot_code}: chưa kết nối hoặc chưa có tọa độ</div>
             ))}
           </div>
         )}
@@ -304,6 +312,74 @@ function RobotLabel({
           : 'Không có task'}
       </text>
     </>
+  );
+}
+
+
+function LiveAgvMarker({ agvPose, bounds }) {
+  const x = toSvgX(agvPose.x, bounds);
+  const y = toSvgY(agvPose.y, bounds);
+  const rawYawDeg = Number.isFinite(Number(agvPose.yaw))
+    ? Number(agvPose.yaw) * (180 / Math.PI)
+    : 0;
+  const svgRot = bounds?.flipY ? -rawYawDeg : rawYawDeg;
+  const label = agvPose.label || 'LINE-01 (AGV)';
+  const labelWidth = Math.max(76, Math.min(130, label.length * 5.2 + 14));
+
+  return (
+    <g transform={`translate(${x} ${y})`}>
+      <circle
+        cx="0"
+        cy="0"
+        r="15"
+        fill="none"
+        stroke="#10B981"
+        strokeDasharray="2 2"
+        strokeWidth="0.9"
+      />
+      <polygon
+        points="0,-10 10,0 0,10 -10,0"
+        fill="#10B981"
+        stroke="#FFFFFF"
+        strokeWidth="1.2"
+      />
+      <polygon
+        points="-3,-4.5 7,0 -3,4.5"
+        fill="#052E16"
+        transform={`rotate(${svgRot})`}
+      />
+      <rect
+        x="13"
+        y="-14"
+        width={labelWidth}
+        height="28"
+        rx="3"
+        fill="#08090C"
+        stroke="#10B981"
+        strokeWidth="0.9"
+      />
+      <text
+        x="19"
+        y="-9"
+        fill="#34D399"
+        fontFamily="Inter, Arial, sans-serif"
+        fontSize="7.3"
+        fontWeight="700"
+        dominantBaseline="hanging"
+      >
+        {label}
+      </text>
+      <text
+        x="19"
+        y="3"
+        fill="#CBD5E1"
+        fontFamily="JetBrains Mono, monospace"
+        fontSize="6"
+        dominantBaseline="hanging"
+      >
+        ({Number(agvPose.x).toFixed(2)}, {Number(agvPose.y).toFixed(2)})
+      </text>
+    </g>
   );
 }
 

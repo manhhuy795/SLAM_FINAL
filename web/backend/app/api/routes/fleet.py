@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from app.api.routes.agv_iot import push_esp32_agv_command
 from app.services.fleet_coordinator import fleet_coordinator
 from app.services.realtime import queue_broadcast
+from app.services.warehouse_ops import warehouse_ops
 
 
 router = APIRouter(prefix="/fleet", tags=["Fleet Coordination"])
@@ -66,11 +67,16 @@ def get_fleet_state():
 @router.post("/agv/telemetry")
 def post_agv_telemetry(data: AgvTelemetryPayload, background_tasks: BackgroundTasks):
     reply, effects = fleet_coordinator.handle_agv_telemetry(data.model_dump())
+    ops_changed, ops_retry_cmd = warehouse_ops.on_agv_telemetry()
+    if ops_retry_cmd is not None and effects.get("agv_cmd") is None:
+        effects["agv_cmd"] = ops_retry_cmd
     _broadcast_fleet_updates(
         background_tasks,
         nav_status=effects.get("nav_status"),
         agv_cmd=effects.get("agv_cmd"),
     )
+    if ops_changed:
+        queue_broadcast(background_tasks, "OPS_STATE_UPDATED", warehouse_ops.get_state())
     return reply
 
 
@@ -86,7 +92,11 @@ def send_agv_command(data: FleetCommandPayload, background_tasks: BackgroundTask
     )
     if code >= 400:
         raise HTTPException(status_code=code, detail=body.get("message", "AGV command failed"))
-    _broadcast_fleet_updates(background_tasks, agv_cmd=body.get("command"))
+    _broadcast_fleet_updates(
+        background_tasks,
+        nav_status=body.get("amr_nav_status"),
+        agv_cmd=body.get("command"),
+    )
     return body
 
 

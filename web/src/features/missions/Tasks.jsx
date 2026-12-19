@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 
 import {
+  API_BASE,
   cancelTask,
   createTaskProof,
   createTask,
@@ -785,6 +786,7 @@ function TaskDetail({
   const [proofs, setProofs] = useState([]);
   const [proofType, setProofType] = useState(null);
   const [proofError, setProofError] = useState(null);
+  const [previewProof, setPreviewProof] = useState(null);
   const [aiVerifyBusy, setAiVerifyBusy] = useState(false);
   const [aiVerifyMsg, setAiVerifyMsg] = useState('');
 
@@ -806,7 +808,7 @@ function TaskDetail({
     return () => {
       active = false;
     };
-  }, [task.id]);
+  }, [task.id, task.status, task.updated_at]);
 
 
   async function saveProof(data) {
@@ -849,6 +851,10 @@ function TaskDetail({
         form.append('auto_return_home', 'true');
         const res = await verifyTaskUnload(task.id, form);
         setAiVerifyMsg(res?.message || '');
+      }
+      const refreshedProofs = await getTaskProofs(task.id).catch(() => null);
+      if (Array.isArray(refreshedProofs)) {
+        setProofs(refreshedProofs);
       }
       if (onRefreshTasks) await onRefreshTasks();
     } catch (err) {
@@ -1002,10 +1008,12 @@ function TaskDetail({
         <div className="camera-proof-grid">
           <ProofBox
             title="Xác nhận nhận hàng"
+            proof={getLatestProof(proofs, 'PICKUP')}
             status={getProofLabel(proofs, 'PICKUP', view.stageIndex >= 3)}
             completed={
               view.stageIndex >= 3
             }
+            onPreview={setPreviewProof}
             onCreate={
               task.status === 'ARRIVED_AT_PICKUP'
                 ? () => setProofType('PICKUP')
@@ -1015,10 +1023,12 @@ function TaskDetail({
 
           <ProofBox
             title="Xác nhận giao hàng"
+            proof={getLatestProof(proofs, 'DELIVERY')}
             status={getProofLabel(proofs, 'DELIVERY', view.stageIndex >= 6)}
             completed={
               view.stageIndex >= 6
             }
+            onPreview={setPreviewProof}
             onCreate={
               task.status === 'ARRIVED_AT_DELIVERY'
                 ? () => setProofType('DELIVERY')
@@ -1026,6 +1036,36 @@ function TaskDetail({
             }
           />
         </div>
+
+        {previewProof && (
+          <div
+            className="proof-lightbox"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setPreviewProof(null)}
+          >
+            <div className="proof-lightbox-card" onClick={(e) => e.stopPropagation()}>
+              <div className="proof-lightbox-head">
+                <strong>{previewProof.title}</strong>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => setPreviewProof(null)}
+                >
+                  Đóng
+                </button>
+              </div>
+              <img
+                src={previewProof.src}
+                alt={previewProof.title}
+                className="proof-lightbox-img"
+              />
+              {previewProof.meta && (
+                <div className="proof-lightbox-meta">{previewProof.meta}</div>
+              )}
+            </div>
+          </div>
+        )}
 
         {isAmrTask && (task.status === 'ARRIVED_AT_PICKUP' || task.status === 'ARRIVED_AT_DELIVERY') && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
@@ -1171,10 +1211,23 @@ function DetailRow({
 
 function ProofBox({
   title,
+  proof,
   status,
   completed,
+  onPreview,
   onCreate,
 }) {
+  const imageSrc = proof?.image_url
+    ? `${API_BASE}${proof.image_url.replace(/^\/api/, '')}`
+    : '';
+  const capturedLabel = proof?.captured_at
+    ? new Date(proof.captured_at).toLocaleTimeString('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+    : '';
+
   return (
     <div
       className={
@@ -1182,26 +1235,50 @@ function ProofBox({
           completed
             ? 'proof-box--completed'
             : ''
-        }`
+        }${imageSrc ? ' proof-box--with-image' : ''}`
       }
     >
-      <div className="proof-camera">
-        <Camera size={20} />
+      <div className="proof-box-head">
+        <div className="proof-camera">
+          <Camera size={18} />
+        </div>
+
+        <div>
+          <strong>{title}</strong>
+          <span>
+            {status}
+            {capturedLabel ? ` · ${capturedLabel}` : ''}
+          </span>
+          {onCreate && (
+            <button
+              className="text-link"
+              type="button"
+              onClick={onCreate}
+            >
+              Tạo proof
+            </button>
+          )}
+        </div>
       </div>
 
-      <div>
-        <strong>{title}</strong>
-        <span>{status}</span>
-        {onCreate && (
-          <button
-            className="text-link"
-            type="button"
-            onClick={onCreate}
-          >
-            Tạo proof
-          </button>
-        )}
-      </div>
+      {imageSrc && (
+        <button
+          type="button"
+          className="proof-thumb-btn"
+          title="Bấm để phóng to ảnh bằng chứng"
+          onClick={() => onPreview && onPreview({
+            title,
+            src: imageSrc,
+            meta: `${status}${capturedLabel ? ` · Chụp lúc ${capturedLabel}` : ''}`,
+          })}
+        >
+          <img
+            src={imageSrc}
+            alt={title}
+            className="proof-thumb"
+          />
+        </button>
+      )}
     </div>
   );
 }
@@ -1636,10 +1713,21 @@ function ProofForm({
 }
 
 
-function getProofLabel(proofs, proofType, taskConfirmed) {
-  const proof = proofs.filter((item) => item.proof_type === proofType).at(-1);
+function getLatestProof(proofs, proofType) {
+  const matching = proofs.filter((item) => item.proof_type === proofType);
+  const withImage = matching.filter((item) => Boolean(item.image_url));
+  return (withImage.length > 0 ? withImage : matching).at(-1) || null;
+}
 
-  if (taskConfirmed || proof?.verification_status === 'AUTO_VERIFIED' || proof?.verification_status === 'MANUAL_CONFIRMED') {
+
+function getProofLabel(proofs, proofType, taskConfirmed) {
+  const proof = getLatestProof(proofs, proofType);
+
+  if (proof?.verification_status === 'AUTO_VERIFIED') {
+    return 'AI đã xác nhận';
+  }
+
+  if (taskConfirmed || proof?.verification_status === 'MANUAL_CONFIRMED') {
     return 'Đã xác nhận';
   }
 
@@ -1647,5 +1735,5 @@ function getProofLabel(proofs, proofType, taskConfirmed) {
     return proof.verification_status;
   }
 
-  return 'Chưa có proof';
+  return 'Chưa có ảnh';
 }

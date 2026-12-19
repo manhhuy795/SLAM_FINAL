@@ -257,6 +257,64 @@ class AgvIotIntegrationTests(unittest.TestCase):
         self.assertEqual(stop_cmd["cmd_id"], 500_000_002)
         self.assertEqual(len(sign_command(stop_cmd["cmd_id"], stop_cmd["cmd"])), 32)
 
+    def test_startup_env_loader_reads_dotenv_and_header_without_overriding_env(self):
+        import tempfile
+        from pathlib import Path
+        from app.services.agv_iot_protocol import load_agv_env_defaults_at_startup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dotenv = Path(tmp) / ".env"
+            hdr = Path(tmp) / "secrets.h"
+            hdr.write_text(
+                '#define AGV_DEVICE_TOKEN_CFG "hdr_tok_123"\n'
+                '#define AGV_HMAC_SECRET_CFG "hdr_sec_456"\n',
+                encoding="utf-8",
+            )
+            dotenv.write_text('AGV_DEVICE_TOKEN=dotenv_tok_999\n', encoding="utf-8")
+
+            with patch.dict(
+                os.environ,
+                {
+                    "AGV_DEVICE_TOKEN": "",
+                    "WRMS_AGV_TOKEN": "",
+                    "AGV_HMAC_SECRET": "",
+                    "WRMS_AGV_ENABLE_COMMANDS": "",
+                },
+                clear=False,
+            ):
+                os.environ.pop("AGV_DEVICE_TOKEN", None)
+                os.environ.pop("WRMS_AGV_TOKEN", None)
+                os.environ.pop("AGV_HMAC_SECRET", None)
+                os.environ.pop("WRMS_AGV_ENABLE_COMMANDS", None)
+                res = load_agv_env_defaults_at_startup(dotenv_path=dotenv, secrets_header_path=hdr)
+                self.assertTrue(res["device_token_configured"])
+                self.assertTrue(res["hmac_secret_configured"])
+                self.assertTrue(res["commands_enabled"])
+                self.assertEqual(os.environ.get("AGV_DEVICE_TOKEN"), "dotenv_tok_999")
+                self.assertEqual(os.environ.get("AGV_HMAC_SECRET"), "hdr_sec_456")
+
+    def test_robot_response_watchdog_marks_line_offline_when_stale(self):
+        import time as _time
+        from types import SimpleNamespace
+        from app.api.routes.robots import build_robot_response
+
+        robot = SimpleNamespace(
+            id=2, robot_code="LINE-01", name="Line Robot 01",
+            robot_type="LINE", model="AGV_Ver2", is_active=True,
+        )
+        status = SimpleNamespace(
+            online=True, state="IDLE", battery_percent=80.0, voltage=15.0,
+            x=0.728, y=0.0, yaw=90.0, line_segment_id=None, localization_quality=None,
+        )
+        fleet_coordinator.agv_last_seen = _time.time()
+        fresh = build_robot_response(robot, status)
+        self.assertTrue(fresh["status"]["online"])
+
+        fleet_coordinator.agv_last_seen = _time.time() - 30.0
+        stale = build_robot_response(robot, status)
+        self.assertFalse(stale["status"]["online"])
+        self.assertEqual(stale["status"]["state"], "OFFLINE")
+
 
 if __name__ == "__main__":
     unittest.main()

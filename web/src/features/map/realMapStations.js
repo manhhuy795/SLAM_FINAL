@@ -13,13 +13,6 @@ export const LEGACY_CARGO_STATIONS = {
   triangular_prism: "DE_DO_3",
 };
 
-export const ROLE_COLORS = {
-  HOME: "#22c55e",
-  SHELF: "#f59e0b",
-  WAYPOINT: "#3b82f6",
-  CHARGING: "#a855f7",
-};
-
 export function isArenaMap(mapName) {
   return !mapName || mapName === DEFAULT_MAP_NAME;
 }

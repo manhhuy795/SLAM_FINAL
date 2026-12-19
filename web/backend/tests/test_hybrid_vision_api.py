@@ -10,14 +10,14 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import vision_test
 
-test_app = FastAPI()
-test_app.include_router(vision_test.router, prefix="/api")
-test_app.include_router(vision_test.router)
+_test_app = FastAPI()
+_test_app.include_router(vision_test.router, prefix="/api")
+_test_app.include_router(vision_test.router)
 
 
 class HybridVisionApiTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.client = TestClient(test_app)
+        self.client = TestClient(_test_app)
         self.repo_root = Path(__file__).resolve().parents[3]
         self.val_dir = self.repo_root / "dataset_v5b" / "images" / "val"
 
@@ -39,6 +39,8 @@ class HybridVisionApiTests(unittest.TestCase):
 
     def test_hybrid_inference_returns_required_wms_fields_and_enforces_dry_run(self) -> None:
         sample_img = self.val_dir / "cyl_OBJ001_001.jpg"
+        if not sample_img.exists():
+            self.skipTest(f"External validation dataset not present: {sample_img}")
         with sample_img.open("rb") as f:
             img_bytes = f.read()
 

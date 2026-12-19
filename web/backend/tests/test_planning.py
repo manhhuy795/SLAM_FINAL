@@ -8,8 +8,8 @@ from uuid import uuid4
 
 from app.schemas.planning import PlanningObject
 from pydantic import ValidationError
-import test_saved_maps as maps_test
-from test_saved_maps import metadata
+from tests import test_saved_maps as maps_test
+from tests.test_saved_maps import metadata
 
 BACKEND=Path(__file__).resolve().parents[1]
 
