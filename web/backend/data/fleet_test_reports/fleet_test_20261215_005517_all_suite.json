@@ -1,0 +1,91 @@
+{
+  "run_id": "fleet_test_20261215_005517_all_suite",
+  "scenario": "all_suite",
+  "title": "Chạy trọn bộ 4 bài liên tiếp (Full Suite)",
+  "status": "FAILED",
+  "passed": false,
+  "auto_confirm_ai": true,
+  "current_step": "Kết thúc — CÓ BÀI KHÔNG ĐẠT",
+  "started_at": "2026-12-14T17:55:17.373964+00:00",
+  "updated_at": "2026-12-14T17:56:42.495637+00:00",
+  "finished_at": "2026-12-14T17:56:42.495637+00:00",
+  "duration_sec": 85.1,
+  "metrics": {
+    "min_peer_distance_m": 0.36,
+    "last_peer_distance_m": 0.36,
+    "yield_events": 2,
+    "station_lock_events": 2,
+    "center_mutex_events": 0,
+    "agv_brake_events": 1
+  },
+  "results": [
+    {
+      "scenario": "station_lock",
+      "passed": true,
+      "summary": "Khóa trạm=OK, min_dist=0.46 m"
+    },
+    {
+      "scenario": "center_mutex",
+      "passed": false,
+      "summary": "1 trong 2 xe không về tới đích"
+    }
+  ],
+  "steps": [
+    {
+      "ts": "00:55:17",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Gửi LINE-01 tới DE_DO_1 để giữ khóa trạm.",
+      "peer_distance_m": 0.47
+    },
+    {
+      "ts": "00:55:18",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Cùng lúc gửi AMR-01 tới DE_DO_1 — kiểm tra khóa trạm xếp hàng.",
+      "peer_distance_m": 0.46
+    },
+    {
+      "ts": "00:55:18",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "ĐẠT khóa trạm: Đang nhường AGV_Ver2 (trạm DE_DO_1) — AMR sẽ tự chạy ngay khi thoáng đường.",
+      "peer_distance_m": 0.46
+    },
+    {
+      "ts": "00:55:25",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_1 → cho LINE-01 quay về HOME để giải phóng khóa.",
+      "peer_distance_m": 1.59
+    },
+    {
+      "ts": "00:55:43",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 1 (ĐẠT) · min_dist=0.46 m",
+      "peer_distance_m": 1.64
+    },
+    {
+      "ts": "00:55:43",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Chuẩn bị vị trí: đưa LINE-01 → HOME và AMR-01 → DE_DO_2.",
+      "peer_distance_m": 1.64
+    },
+    {
+      "ts": "00:55:57",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Phát lệnh cắt mặt đồng thời: LINE-01 → DE_DO_1 và AMR-01 → DE_DO_3 (qua CENTER).",
+      "peer_distance_m": 1.14
+    },
+    {
+      "ts": "00:56:42",
+      "step": "Timeout",
+      "status": "FAIL",
+      "detail": "Quá thời gian (45s) khi chờ: LINE-01 tới DE_DO_1 và AMR-01 tới DE_DO_3",
+      "peer_distance_m": 0.36
+    }
+  ]
+}

@@ -1,0 +1,185 @@
+{
+  "run_id": "fleet_test_20261216_023849_all_suite",
+  "scenario": "all_suite",
+  "title": "Chạy trọn bộ 4 bài liên tiếp (Full Suite)",
+  "status": "FAILED",
+  "passed": false,
+  "auto_confirm_ai": true,
+  "current_step": "Kết thúc — CÓ BÀI KHÔNG ĐẠT",
+  "started_at": "2026-12-15T19:38:49.947497+00:00",
+  "updated_at": "2026-12-15T19:42:27.539881+00:00",
+  "finished_at": "2026-12-15T19:42:27.539881+00:00",
+  "duration_sec": 217.6,
+  "metrics": {
+    "min_peer_distance_m": 0.29,
+    "last_peer_distance_m": 0.75,
+    "yield_events": 2,
+    "station_lock_events": 4,
+    "center_mutex_events": 1,
+    "agv_brake_events": 2
+  },
+  "results": [
+    {
+      "scenario": "station_lock",
+      "passed": true,
+      "summary": "Khóa trạm=OK, min_dist=0.37 m"
+    },
+    {
+      "scenario": "center_mutex",
+      "passed": true,
+      "summary": "Cả 2 xe qua ngã tư an toàn · min_dist=0.37 m"
+    },
+    {
+      "scenario": "proximity_yield",
+      "passed": true,
+      "summary": "yield_events=1, min_dist=0.29 m"
+    },
+    {
+      "scenario": "full_rotation_2robot",
+      "passed": false,
+      "summary": "Chuyến nhập kệ 2 xe quá thời gian"
+    }
+  ],
+  "steps": [
+    {
+      "ts": "02:38:49",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Gửi LINE-01 tới DE_DO_1 để giữ khóa trạm.",
+      "peer_distance_m": 0.43
+    },
+    {
+      "ts": "02:38:50",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Cùng lúc gửi AMR-01 tới DE_DO_1 — kiểm tra khóa trạm xếp hàng.",
+      "peer_distance_m": 0.42
+    },
+    {
+      "ts": "02:38:50",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "ĐẠT khóa trạm: Đang nhường AGV_Ver2 (trạm DE_DO_1) — AMR sẽ tự chạy ngay khi thoáng đường.",
+      "peer_distance_m": 0.42
+    },
+    {
+      "ts": "02:38:57",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_1 → cho LINE-01 quay về HOME để giải phóng khóa.",
+      "peer_distance_m": 1.58
+    },
+    {
+      "ts": "02:39:18",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 1 (ĐẠT) · min_dist=0.37 m",
+      "peer_distance_m": 1.39
+    },
+    {
+      "ts": "02:39:18",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Chuẩn bị vị trí: đưa LINE-01 → HOME và AMR-01 → DE_DO_2.",
+      "peer_distance_m": 1.39
+    },
+    {
+      "ts": "02:39:51",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Phát lệnh cắt mặt đồng thời: LINE-01 → DE_DO_1 và AMR-01 → DE_DO_3 (qua CENTER).",
+      "peer_distance_m": 1.11
+    },
+    {
+      "ts": "02:39:51",
+      "step": "Bài 2",
+      "status": "PASS",
+      "detail": "Bộ chống cắt mặt CENTER đã kích hoạt giữ xe chờ an toàn.",
+      "peer_distance_m": 1.11
+    },
+    {
+      "ts": "02:40:14",
+      "step": "Bài 2",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 2 (ĐẠT) · min_dist=0.37 m",
+      "peer_distance_m": 1.06
+    },
+    {
+      "ts": "02:40:14",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "Chuẩn bị đối đầu: đưa LINE-01 → HOME và AMR-01 → DE_DO_1.",
+      "peer_distance_m": 1.06
+    },
+    {
+      "ts": "02:40:31",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "Cho 2 xe chạy đối đầu: AMR-01 → HOME_STANDBY, LINE-01 → DE_DO_1 ngay khi AMR rời trạm.",
+      "peer_distance_m": 1.57
+    },
+    {
+      "ts": "02:40:31",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "LINE-01 chờ đường thoáng để đi DE_DO_1: ⚠️ Trạm DE_DO_1 đang được AMR-01 chiếm — chặn lệnh AGV chống va chạm!",
+      "peer_distance_m": 1.57
+    },
+    {
+      "ts": "02:40:37",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "Đường đã thoáng — LINE-01 nhận lệnh → DE_DO_1.",
+      "peer_distance_m": 1.38
+    },
+    {
+      "ts": "02:40:57",
+      "step": "Bài 3",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 3 (ĐẠT) · yields=1, min_dist=0.29 m",
+      "peer_distance_m": 1.47
+    },
+    {
+      "ts": "02:40:57",
+      "step": "Bài 4A · Nhập kệ song song",
+      "status": "INFO",
+      "detail": "Phát cùng lúc 2 chuyến nhập kệ (Hình trụ + Hộp chữ nhật) cho LINE-01 và AMR-01.",
+      "peer_distance_m": 1.47
+    },
+    {
+      "ts": "02:40:57",
+      "step": "Bài 4A",
+      "status": "PASS",
+      "detail": "Lộ trình tự chia kệ: LINE-01=HOME→DE_DO_1→DE_DO_2→HOME | AMR-01=HOME→DE_DO_2→DE_DO_1→HOME",
+      "peer_distance_m": 1.47
+    },
+    {
+      "ts": "02:40:57",
+      "step": "Chuyến PA-0001",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_1 → tự xác nhận AI để test tiếp.",
+      "peer_distance_m": 1.47
+    },
+    {
+      "ts": "02:41:12",
+      "step": "Chuyến PA-0002",
+      "status": "INFO",
+      "detail": "AMR-01 đã tới DE_DO_2 → tự xác nhận AI để test tiếp.",
+      "peer_distance_m": 1.07
+    },
+    {
+      "ts": "02:41:27",
+      "step": "Chuyến PA-0001",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_2 → tự xác nhận AI để test tiếp.",
+      "peer_distance_m": 0.7
+    },
+    {
+      "ts": "02:42:27",
+      "step": "Timeout",
+      "status": "FAIL",
+      "detail": "Quá thời gian (90s) hoàn tất các chuyến ['PA-0001', 'PA-0002'].",
+      "peer_distance_m": null
+    }
+  ]
+}

@@ -1,0 +1,228 @@
+{
+  "run_id": "fleet_test_20261217_213840_collision_suite",
+  "scenario": "collision_suite",
+  "title": "Chạy trọn bộ chống va chạm (5 bài: 1→2→3→5→6)",
+  "status": "PASSED",
+  "passed": true,
+  "auto_confirm_ai": true,
+  "current_step": "Hoàn tất — ĐẠT (5/5 bài)",
+  "started_at": "2026-12-17T14:38:40.601614+00:00",
+  "updated_at": "2026-12-17T14:41:52.886141+00:00",
+  "finished_at": "2026-12-17T14:41:52.886141+00:00",
+  "duration_sec": 192.3,
+  "metrics": {
+    "min_peer_distance_m": 0.43,
+    "last_peer_distance_m": 1.4,
+    "yield_events": 1,
+    "station_lock_events": 6,
+    "center_mutex_events": 2,
+    "agv_brake_events": 0,
+    "agv_offline_events": 0,
+    "max_agv_stop_latency_ms": null,
+    "max_agv_brake_coast_m": null,
+    "brake_samples": []
+  },
+  "results": [
+    {
+      "scenario": "station_lock",
+      "passed": true,
+      "summary": "Khóa trạm=OK, min_dist=0.43 m",
+      "duration_sec": 28.3,
+      "min_peer_distance_m": 0.43,
+      "yield_events": 1,
+      "agv_brake_events": 0
+    },
+    {
+      "scenario": "center_mutex",
+      "passed": true,
+      "summary": "Cả 2 xe qua ngã tư an toàn · min_dist=0.43 m",
+      "duration_sec": 32.7,
+      "min_peer_distance_m": 0.49,
+      "yield_events": 0,
+      "agv_brake_events": 0
+    },
+    {
+      "scenario": "proximity_yield",
+      "passed": true,
+      "summary": "yield_events=0, min_dist=0.43 m",
+      "duration_sec": 44.0,
+      "min_peer_distance_m": 0.51,
+      "yield_events": 0,
+      "agv_brake_events": 0
+    },
+    {
+      "scenario": "bent_swap_90",
+      "passed": true,
+      "summary": "Đổi chỗ rẽ 90° qua CENTER · min_dist=0.43 m",
+      "duration_sec": 45.0,
+      "min_peer_distance_m": 0.56,
+      "yield_events": 0,
+      "agv_brake_events": 0
+    },
+    {
+      "scenario": "center_block_reverse",
+      "passed": true,
+      "summary": "Chặn rẽ 90°=OK, mở khóa=OK · min_dist=0.43 m",
+      "duration_sec": 42.3,
+      "min_peer_distance_m": 0.7,
+      "yield_events": 0,
+      "agv_brake_events": 0
+    }
+  ],
+  "steps": [
+    {
+      "ts": "21:38:40",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Gửi LINE-01 tới DE_DO_1 để giữ khóa trạm.",
+      "peer_distance_m": 0.52
+    },
+    {
+      "ts": "21:38:41",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "Cùng lúc gửi AMR-01 tới DE_DO_1 — kiểm tra khóa trạm xếp hàng.",
+      "peer_distance_m": 0.51
+    },
+    {
+      "ts": "21:38:41",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "ĐẠT khóa trạm: Đang nhường AGV_Ver2 (trạm DE_DO_1) — AMR sẽ tự chạy ngay khi thoáng đường.",
+      "peer_distance_m": 0.51
+    },
+    {
+      "ts": "21:38:48",
+      "step": "Bài 1",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_1 → cho LINE-01 quay về HOME để giải phóng khóa.",
+      "peer_distance_m": 1.58
+    },
+    {
+      "ts": "21:39:08",
+      "step": "Bài 1",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 1 (ĐẠT) · min_dist=0.43 m",
+      "peer_distance_m": 1.57
+    },
+    {
+      "ts": "21:39:08",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Chuẩn bị vị trí: đưa LINE-01 → HOME và AMR-01 → DE_DO_2.",
+      "peer_distance_m": 1.57
+    },
+    {
+      "ts": "21:39:20",
+      "step": "Bài 2",
+      "status": "INFO",
+      "detail": "Phát lệnh cắt mặt đồng thời: LINE-01 → DE_DO_1 và AMR-01 → DE_DO_3 (qua CENTER).",
+      "peer_distance_m": 1.12
+    },
+    {
+      "ts": "21:39:20",
+      "step": "Bài 2",
+      "status": "PASS",
+      "detail": "Bộ chống cắt mặt CENTER đã kích hoạt: AMR-01 tự chờ cạnh line hoặc đi vòng ngoài an toàn.",
+      "peer_distance_m": 1.12
+    },
+    {
+      "ts": "21:39:41",
+      "step": "Bài 2",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 2 (ĐẠT) · min_dist=0.43 m",
+      "peer_distance_m": 1.02
+    },
+    {
+      "ts": "21:39:41",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "Chuẩn bị đối đầu: đưa LINE-01 → HOME và AMR-01 → DE_DO_1.",
+      "peer_distance_m": 1.02
+    },
+    {
+      "ts": "21:39:58",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "Cho 2 xe đổi chỗ cùng lúc: LINE-01 → DE_DO_1 chạy thẳng, AMR-01 → HOME né khỏi line và đi vòng ngoài.",
+      "peer_distance_m": 1.6
+    },
+    {
+      "ts": "21:40:15",
+      "step": "Bài 3",
+      "status": "INFO",
+      "detail": "LINE-01 đã tới DE_DO_1 — AMR-01 đang vòng ngoài về HOME.",
+      "peer_distance_m": 0.97
+    },
+    {
+      "ts": "21:40:25",
+      "step": "Bài 3",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 3 (ĐẠT) · yields=0, min_dist=0.43 m",
+      "peer_distance_m": 1.64
+    },
+    {
+      "ts": "21:40:25",
+      "step": "Bài 5",
+      "status": "INFO",
+      "detail": "Chuẩn bị rẽ 90°: đưa AMR-01 → DE_DO_1 và LINE-01 → DE_DO_3.",
+      "peer_distance_m": 1.64
+    },
+    {
+      "ts": "21:40:40",
+      "step": "Bài 5",
+      "status": "INFO",
+      "detail": "Cho 2 xe đổi chỗ rẽ 90° qua CENTER: LINE-01 (DE_DO_3 → CENTER → DE_DO_1) và AMR-01 (DE_DO_1 → DE_DO_3).",
+      "peer_distance_m": 1.08
+    },
+    {
+      "ts": "21:40:56",
+      "step": "Bài 5",
+      "status": "INFO",
+      "detail": "LINE-01 đã qua khúc rẽ CENTER tới DE_DO_1 — AMR-01 đang vòng sang DE_DO_3.",
+      "peer_distance_m": 0.59
+    },
+    {
+      "ts": "21:41:10",
+      "step": "Bài 5",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 5 (ĐẠT) · min_dist=0.43 m",
+      "peer_distance_m": 1.03
+    },
+    {
+      "ts": "21:41:10",
+      "step": "Bài 6",
+      "status": "INFO",
+      "detail": "Chuẩn bị khóa chiều ngược: đưa LINE-01 → HOME và AMR-01 → CENTER.",
+      "peer_distance_m": 1.03
+    },
+    {
+      "ts": "21:41:31",
+      "step": "Bài 6",
+      "status": "INFO",
+      "detail": "Thử gửi LINE-01 rẽ 90° HOME → DE_DO_2 qua CENTER khi AMR-01 đang đỗ yên tại CENTER.",
+      "peer_distance_m": 0.72
+    },
+    {
+      "ts": "21:41:31",
+      "step": "Bài 6",
+      "status": "PASS",
+      "detail": "ĐẠT khóa CENTER chiều ngược: chặn lệnh rẽ 90° của LINE-01 (⚠️ Ngã tư CENTER đang có AMR-01 đi qua — giữ AGV đứng chờ chống cắt mặt!).",
+      "peer_distance_m": 0.72
+    },
+    {
+      "ts": "21:41:31",
+      "step": "Bài 6",
+      "status": "INFO",
+      "detail": "Đưa AMR-01 rời CENTER ra DE_DO_3 để mở khóa cho LINE-01 đi DE_DO_2.",
+      "peer_distance_m": 0.72
+    },
+    {
+      "ts": "21:41:52",
+      "step": "Bài 6",
+      "status": "PASS",
+      "detail": "Hoàn tất Bài 6 (ĐẠT) · chặn_rẽ_90=OK, min_dist=0.43 m",
+      "peer_distance_m": 1.4
+    }
+  ]
+}
