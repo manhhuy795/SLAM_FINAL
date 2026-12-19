@@ -1,0 +1,286 @@
+"""Regression tests for P0/P1 safety, security, and runner audit fixes."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from starlette.websockets import WebSocketDisconnect
+
+from app.main import app
+from app.schemas.task import TaskProofCreate
+from app.services.fleet_coordinator import FleetCoordinator, fleet_coordinator
+from app.services.fleet_test_runner import FleetTestRunner
+from app.services.navigation import NavigationState
+from app.services.ros_state import RosState
+
+
+def _make_ros(lidar_online=True, lidar_status="ONLINE", nearest_obstacle_m=1.2, nav2_online=True):
+    ros = RosState()
+    ros.set_status({
+        "bridge_online": True,
+        "nav2_online": nav2_online,
+        "lidar_online": lidar_online,
+        "lidar_status": lidar_status,
+        "nearest_obstacle_m": nearest_obstacle_m,
+    })
+    ros.set_pose({"x": 0.80, "y": 0.06, "yaw": 0.0, "robot_id": 1})
+    return ros
+
+
+class P0SafetyAndSecurityTests(unittest.TestCase):
+    def setUp(self):
+        fleet_coordinator.reset()
+
+    def tearDown(self):
+        fleet_coordinator.reset()
+
+    # --- P0-01: First telemetry sample inside <= 0.40 m stop zone ---
+    def test_first_telemetry_sample_in_stop_zone_without_target_triggers_stop(self):
+        for test_dist in (0.33, 0.36, 0.38, 0.40):
+            with self.subTest(dist=test_dist):
+                nav = NavigationState()
+                nav.set_nav2_online(True)
+                ros = _make_ros()
+                fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+                amr = fc.get_amr_summary()
+                _, eff = fc.handle_agv_telemetry({
+                    "robot_id": "AGV_Ver2",
+                    "state": "MOVING",
+                    "station": "HOME",
+                    "target_station": "",
+                    "x": amr["map_x"],
+                    "y": amr["map_y"] - test_dist,
+                })
+                cmd = eff.get("agv_cmd")
+                self.assertIsNotNone(cmd, f"Expected immediate STOP at dist={test_dist} m on first telemetry")
+                self.assertEqual(cmd["cmd"], "STOP")
+
+    def test_receding_agv_at_038m_does_not_spam_stop(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        amr = fc.get_amr_summary()
+        # Sample 1: safe distance 0.60 m -> no STOP
+        _, eff1 = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "", "x": amr["map_x"], "y": amr["map_y"] - 0.60,
+        })
+        self.assertIsNone(eff1.get("agv_cmd"))
+        # Sample 2: simulate AGV already passed and receding (0.37 -> 0.39 m)
+        fc._prev_peer_dist = 0.37
+        fc._dist_history = [(0.0, 0.37)]
+        _, eff2 = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "", "x": amr["map_x"], "y": amr["map_y"] - 0.39,
+        })
+        self.assertIsNone(eff2.get("agv_cmd"))
+
+    # --- P0-04A: Non-STOP command cannot silently overwrite unacked emergency STOP ---
+    def test_unacked_emergency_stop_is_not_overwritten_while_agv_moving(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "DE_DO_1", "x": 0.728, "y": 1.20,
+        })
+        stop_pkt = fc._queue_agv_cmd("STOP", reason="fleet_estop")
+        self.assertEqual(stop_pkt["cmd"], "STOP")
+        self.assertEqual(stop_pkt.get("priority"), "EMERGENCY")
+
+        # Attempting to queue GO_TO before STOP is ACKed while AGV is still MOVING preserves STOP
+        kept = fc._queue_agv_cmd("GO_TO:DE_DO_1", station="DE_DO_1", reason="operator_goto")
+        self.assertEqual(kept["cmd"], "STOP")
+        self.assertEqual(fc.pending_agv_command["cmd"], "STOP")
+        self.assertEqual(fc.pending_agv_command["cmd_id"], stop_pkt["cmd_id"])
+
+        # Once AGV ACKs the STOP cmd_id and stops moving, subsequent GO_TO succeeds
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "STOPPED", "station": "HOME",
+            "target_station": "", "x": 0.728, "y": 1.20, "ack_cmd_id": stop_pkt["cmd_id"],
+        })
+        goto_pkt = fc._queue_agv_cmd("GO_TO:DE_DO_1", station="DE_DO_1", reason="operator_goto")
+        self.assertEqual(goto_pkt["cmd"], "GO_TO:DE_DO_1")
+
+    # --- P0-04C: LiDAR offline / stale / invalid nearest_obstacle_m must fail closed ---
+    def test_lidar_offline_blocks_yield_auto_resume(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros(lidar_online=False, lidar_status="OFFLINE", nearest_obstacle_m=None)
+        ros.set_pose({"x": 0.0, "y": 0.0, "yaw": 0.0, "robot_id": 1})
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        fc.yielding_for_agv = True
+        fc.yield_resume_station = "DE_DO_1"
+
+        # AGV is far away at DE_DO_3 (> 0.54 m), but LiDAR is OFFLINE -> MUST NOT resume
+        _, eff = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "AT_STATION", "station": "DE_DO_3",
+            "target_station": "", "x": 1.455, "y": 0.812,
+        })
+        self.assertIsNone(eff.get("nav_status"))
+        self.assertTrue(fc.yielding_for_agv)
+
+        # NaN nearest_obstacle_m must also fail closed
+        ros.set_status({
+            "bridge_online": True, "nav2_online": True,
+            "lidar_online": True, "lidar_status": "ONLINE",
+            "nearest_obstacle_m": float("nan"),
+        })
+        _, eff_nan = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "AT_STATION", "station": "DE_DO_3",
+            "target_station": "", "x": 1.455, "y": 0.812,
+        })
+        self.assertIsNone(eff_nan.get("nav_status"))
+        self.assertTrue(fc.yielding_for_agv)
+
+        # Once LiDAR is ONLINE with clear obstacle reading -> resumes cleanly
+        ros.set_status({
+            "bridge_online": True, "nav2_online": True,
+            "lidar_online": True, "lidar_status": "ONLINE",
+            "nearest_obstacle_m": 0.85,
+        })
+        _, eff_ok = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "AT_STATION", "station": "DE_DO_3",
+            "target_station": "", "x": 1.455, "y": 0.812,
+        })
+        self.assertIsNotNone(eff_ok.get("nav_status"))
+        self.assertFalse(fc.yielding_for_agv)
+
+    # --- P0-04G: E-STOP delivery vs physical stop confirmation lifecycle ---
+    def test_fleet_estop_lifecycle_distinguishes_queued_from_confirmed_stopped(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        ros.set_amr_telemetry({
+            "robot_id": 1, "source": "HARDWARE", "status_age_ms": 50, "odom_age_ms": 50,
+            "diagnostics": {"emergency_stop": False, "encoder_online": True},
+            "odometry": {"linear_mps": 0.18},
+        })
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "DE_DO_1", "x": 0.728, "y": 0.40,
+        })
+
+        body, _ = fc.engage_fleet_estop()
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(body["delivery_state"], "QUEUED")
+        self.assertFalse(body["confirmed"])
+        stop_cmd_id = body["agv_command"]["cmd_id"]
+
+        # Step 2: AGV ACKs STOP and stops, AMR not yet confirmed -> ACKED_WAITING_STOP / QUEUED
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "STOPPED", "station": "HOME",
+            "target_station": "", "x": 0.728, "y": 0.45, "ack_cmd_id": stop_cmd_id,
+        })
+        st_mid = fc.get_state()["estop_status"]
+        self.assertFalse(st_mid["confirmed"])
+        self.assertEqual(st_mid["agv"]["delivery_state"], "CONFIRMED_STOPPED")
+        self.assertEqual(st_mid["amr"]["delivery_state"], "QUEUED")
+
+        # Step 3: AMR hardware confirms emergency_stop=True and 0 velocity -> CONFIRMED_STOPPED
+        ros.set_amr_telemetry({
+            "robot_id": 1, "source": "HARDWARE", "status_age_ms": 50, "odom_age_ms": 50,
+            "diagnostics": {"emergency_stop": True, "encoder_online": True},
+            "odometry": {"linear_mps": 0.0},
+        })
+        st_final = fc.get_state()["estop_status"]
+        self.assertTrue(st_final["confirmed"])
+        self.assertEqual(st_final["delivery_state"], "CONFIRMED_STOPPED")
+
+    # --- Fleet API & WebSocket optional token enforcement ---
+    def test_fleet_api_and_ws_enforce_tokens_when_configured(self):
+        client = TestClient(app)
+        with patch.dict(os.environ, {"WRMS_FLEET_API_TOKEN": "op-secret", "WRMS_ADMIN_TOKEN": "adm-secret"}):
+            # Missing token -> 401
+            r1 = client.post("/api/fleet/estop")
+            self.assertEqual(r1.status_code, 401)
+            r2 = client.post("/api/fleet/agv/telemetry", json={"robot_id": "AGV_Ver2", "state": "IDLE"})
+            self.assertEqual(r2.status_code, 401)
+
+            # Valid operator token -> 200 for estop, 403 for force=True
+            r3 = client.post("/api/fleet/estop", headers={"X-Fleet-Token": "op-secret"})
+            self.assertEqual(r3.status_code, 200)
+            r4 = client.post(
+                "/api/fleet/agv/command",
+                json={"action": "stop", "force": True},
+                headers={"X-Fleet-Token": "op-secret"},
+            )
+            self.assertEqual(r4.status_code, 403)
+
+            # Admin token allows force=True
+            r5 = client.post(
+                "/api/fleet/agv/command",
+                json={"action": "stop", "force": True},
+                headers={"Authorization": "Bearer adm-secret"},
+            )
+            self.assertEqual(r5.status_code, 200)
+
+            # WS /ws/fleet/agv rejects missing token with 1008 and accepts valid token
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/fleet/agv") as ws:
+                    ws.receive_text()
+            with client.websocket_connect("/ws/fleet/agv", headers={"X-Fleet-Token": "op-secret"}) as ws:
+                ws.send_text('{"robot_id":"AGV_Ver2","state":"IDLE","station":"HOME","x":0.728,"y":0.0}')
+                ack = ws.receive_json()
+                self.assertEqual(ack["type"], "telemetry_ack")
+
+    # --- TaskProofCreate input validation against path traversal ---
+    def test_task_proof_create_rejects_traversal_paths(self):
+        for bad in ("../server.key", "/proofs/../etc/passwd", "a\\b.jpg", "abc\x00.jpg", "   "):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValidationError):
+                    TaskProofCreate(proof_type="PICKUP", image_path=bad)
+        # Valid legacy metadata refs and stored basenames still accepted
+        ok1 = TaskProofCreate(proof_type="PICKUP", image_path="/proofs/smoke-pickup.jpg")
+        ok2 = TaskProofCreate(proof_type="DELIVERY", image_path="mock://delivery")
+        ok3 = TaskProofCreate(proof_type="PICKUP", image_path="task_1_pickup_123.jpg")
+        self.assertEqual(ok1.image_path, "/proofs/smoke-pickup.jpg")
+        self.assertEqual(ok2.image_path, "mock://delivery")
+        self.assertEqual(ok3.image_path, "task_1_pickup_123.jpg")
+
+    # --- CV upload size guard ---
+    def test_cv_predict_rejects_oversize_upload(self):
+        client = TestClient(app)
+        oversize = b"\xff" * (10 * 1024 * 1024 + 16)
+        resp = client.post("/api/cv/predict", files={"file": ("huge.jpg", oversize, "image/jpeg")})
+        self.assertEqual(resp.status_code, 413)
+
+    # --- FleetTestRunner git_sha metadata ---
+    def test_fleet_test_runner_snapshot_includes_git_sha_and_suite_version(self):
+        runner = FleetTestRunner(coordinator=fleet_coordinator)
+        snap = runner._public_snapshot({
+            "run_id": "fleet_test_unit",
+            "git_sha": "abc1234",
+            "suite_version": "2.1",
+            "scenario": "station_lock",
+            "status": "PASSED",
+            "passed": True,
+            "auto_confirm_ai": True,
+            "current_step": "done",
+            "started_at": "2026-12-20T00:00:00+00:00",
+            "updated_at": "2026-12-20T00:00:01+00:00",
+            "finished_at": "2026-12-20T00:00:01+00:00",
+            "duration_sec": 1.0,
+            "_started_mono": 0.0,
+            "metrics": {},
+            "results": [],
+            "steps": [],
+        })
+        self.assertEqual(snap["git_sha"], "abc1234")
+        self.assertEqual(snap["suite_version"], "2.1")
+
+
+if __name__ == "__main__":
+    unittest.main()

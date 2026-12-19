@@ -128,10 +128,27 @@ class NavigationStateTests(unittest.TestCase):
         st1 = state.create_cancel()
         self.assertEqual(st1["state"], "NAVIGATING")
         self.assertTrue(st1["cancel_requested"])
-        # Concurrent coordinator cancel with force_clear=False must not wipe the running goal
-        st2 = state.create_cancel(force_clear=False)
+        # Default repeated create_cancel() MUST be idempotent and preserve the unclaimed CANCEL
+        # command so web_bridge still receives it (P0-02 regression).
+        st2 = state.create_cancel()
         self.assertEqual(st2["state"], "NAVIGATING")
         self.assertTrue(st2["cancel_requested"])
+        pending = state.claim_pending()
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["command"], "CANCEL")
+        self.assertEqual(pending["navigation_command_id"], goal["command_id"])
+
+    def test_explicit_force_clear_cancels_when_bridge_stuck(self):
+        state = NavigationState()
+        state.set_nav2_online(True)
+        goal = state.create_goal(0.5, 0.0, 0.0)
+        state.claim_pending()
+        state.set_status(goal["command_id"], {"state": "NAVIGATING"})
+        state.create_cancel()
+        forced = state.create_cancel(force_clear=True)
+        self.assertEqual(forced["state"], "CANCELLED")
+        self.assertFalse(forced["cancel_requested"])
+        self.assertIsNone(state.claim_pending())
 
     def test_stale_cancel_on_dropped_sending_goal_expires(self):
         from app.services.navigation import CANCEL_STALE_SEC

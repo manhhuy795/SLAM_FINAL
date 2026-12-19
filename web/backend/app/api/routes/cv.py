@@ -1844,10 +1844,15 @@ def override_task_pickup(
     }
 
 
+MAX_CV_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per image
+
+
 @router.post("/predict")
 async def predict(file: UploadFile = File(...)):
     try:
-        content = await file.read()
+        content = await file.read(MAX_CV_UPLOAD_BYTES + 1)
+        if len(content) > MAX_CV_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh tải lên vượt quá giới hạn 10 MB.")
         return await run_in_threadpool(predict_image, content)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1865,7 +1870,12 @@ async def predict_batch(files: list[UploadFile] = File(...)):
     raw_items: list[tuple[str, bytes]] = []
     try:
         for f in files:
-            data = await f.read()
+            data = await f.read(MAX_CV_UPLOAD_BYTES + 1)
+            if len(data) > MAX_CV_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Ảnh '{f.filename or 'upload'}' vượt quá giới hạn 10 MB.",
+                )
             if data:
                 raw_items.append((f.filename or f"image_{len(raw_items)+1}.jpg", data))
     finally:

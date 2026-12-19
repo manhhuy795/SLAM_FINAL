@@ -252,9 +252,10 @@ def create_navigation_goal(
 @router.post("/navigation/cancel")
 def cancel_navigation(
     background_tasks: BackgroundTasks,
+    force: bool = False,
 ):
     try:
-        status = navigation_state.create_cancel()
+        status = navigation_state.create_cancel(force_clear=force)
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 

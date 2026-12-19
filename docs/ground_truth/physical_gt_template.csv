@@ -1,0 +1,1 @@
+Run_ID,Station,Payload_kg,Repeat_Idx,Target_X_m,Target_Y_m,SLAM_X_m,SLAM_Y_m,SLAM_Err_cm,GT_X_m,GT_Y_m,GT_Err_cm,Diff_SLAM_minus_GT_cm,Measurement_Method,Instrument_Resolution_mm,Uncertainty_mm,Notes

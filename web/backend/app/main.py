@@ -64,6 +64,10 @@ app = FastAPI(
 )
 
 
+_ALLOW_CLOUDFLARE_TUNNEL = os.getenv("WRMS_ALLOW_CLOUDFLARE_TUNNEL", "0").strip().lower() in (
+    "1", "true", "yes",
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -73,7 +77,9 @@ app.add_middleware(
         *[origin.strip() for origin in os.getenv("WRMS_CORS_ORIGINS", "").split(",")
           if origin.strip()],
     ],
-    allow_origin_regex=r"^https://[a-zA-Z0-9-]+\.trycloudflare\.com$",
+    allow_origin_regex=(
+        r"^https://[a-zA-Z0-9-]+\.trycloudflare\.com$" if _ALLOW_CLOUDFLARE_TUNNEL else None
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

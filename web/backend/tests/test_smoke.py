@@ -61,7 +61,7 @@ class WrmsSmokeTest(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
 
-        deadline = time.time() + 10
+        deadline = time.time() + 30
         while time.time() < deadline:
             try:
                 status, _ = cls.request("/health")

@@ -85,16 +85,19 @@ class NavigationState:
             }
             return deepcopy(self._status)
 
-    def create_cancel(self, force_clear=True):
+    def create_cancel(self, force_clear=False):
         with self._lock:
             if self._status["state"] not in {"SENDING", "NAVIGATING"}:
                 raise ValueError("Navigation is not active")
 
-            if self._status.get("cancel_requested") and not force_clear:
+            # Idempotent by default: if a CANCEL is already in flight while Nav2 is online,
+            # keep the pending CANCEL command intact so web_bridge still receives it.
+            # Only force-clear locally when the caller explicitly passes force_clear=True.
+            if self._status.get("cancel_requested") and not force_clear and self._status.get("nav2_online"):
                 return deepcopy(self._status)
 
             if (
-                self._status.get("cancel_requested")
+                (self._status.get("cancel_requested") and force_clear)
                 or not self._status.get("nav2_online")
                 or (
                     self._pending is not None
@@ -102,8 +105,8 @@ class NavigationState:
                     and not self._pending.get("claimed")
                 )
             ):
-                # Force-clear if already cancel-requested (stale bridge after restart),
-                # Nav2 offline, or unclaimed pending goal.
+                # Force-clear if explicitly requested on an already-cancelling goal,
+                # Nav2 offline, or unclaimed pending goal that never reached ROS.
                 self._pending = None
                 self._path = None
                 self._status["state"] = "CANCELLED"

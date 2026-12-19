@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import math
+import subprocess
 import threading
 import time
 from datetime import datetime, timezone
@@ -77,6 +78,22 @@ REPORTS_DIR = Path(__file__).resolve().parents[2] / "data" / "fleet_test_reports
 # head-on contact ~0.36 m (AMR nose 0.21 + AGV half 0.15); the 16/12 CENTER crash logged 0.29 m and
 # still passed at the old 0.24 m. 0.32 m flags that while leaving ~4 cm for pose noise.
 SAFE_COLLISION_FLOOR_M = 0.32
+SUITE_VERSION = "2.1"
+
+
+def _resolve_git_sha() -> str:
+    try:
+        repo_root = Path(__file__).resolve().parents[4]
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
 
 
 def _now_iso() -> str:
@@ -407,7 +424,9 @@ class FleetTestRunner:
         if not self._wait_until(run, lambda: self._is_amr_at("DE_DO_1"), timeout_sec, "AMR-01 tự thoát hàng đợi tới DE_DO_1"):
             return {"scenario": "station_lock", "passed": False, "summary": "AMR-01 không tự chạy tới DE_DO_1 sau khi mở khóa"}
 
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         safe = min_d is None or min_d >= SAFE_COLLISION_FLOOR_M
         passed = lock_triggered and safe
         self._log_step(
@@ -467,7 +486,9 @@ class FleetTestRunner:
         ):
             return {"scenario": "center_mutex", "passed": False, "summary": "1 trong 2 xe không về tới đích"}
 
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         passed = min_d is None or min_d >= SAFE_COLLISION_FLOOR_M
         self._log_step(
             run,
@@ -510,7 +531,9 @@ class FleetTestRunner:
             return {"scenario": "proximity_yield", "passed": False, "summary": "AMR-01 không về được HOME"}
 
         yields_delta = run["metrics"]["yield_events"] - yields_before
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         passed = min_d is None or min_d >= SAFE_COLLISION_FLOOR_M
         self._log_step(
             run,
@@ -549,7 +572,9 @@ class FleetTestRunner:
         if not self._wait_until(run, lambda: self._is_amr_at("DE_DO_3"), timeout_sec, "AMR-01 tới DE_DO_3"):
             return {"scenario": "bent_swap_90", "passed": False, "summary": "AMR-01 không tới được DE_DO_3"}
 
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         passed = min_d is None or min_d >= SAFE_COLLISION_FLOOR_M
         self._log_step(
             run,
@@ -617,7 +642,9 @@ class FleetTestRunner:
         if not self._wait_until(run, agv_de_do_2, timeout_sec, "LINE-01 mở khóa đi DE_DO_2"):
             return {"scenario": "center_block_reverse", "passed": False, "summary": "LINE-01 không tới được DE_DO_2 sau khi mở khóa"}
 
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         passed = blocked_ok and (min_d is None or min_d >= SAFE_COLLISION_FLOOR_M)
         self._log_step(
             run,
@@ -780,7 +807,9 @@ class FleetTestRunner:
         ):
             return {"scenario": "full_rotation_2robot", "passed": False, "summary": "Đơn lấy hàng đa kệ quá thời gian"}
 
-        min_d = run["metrics"]["min_peer_distance_m"]
+        min_d = run.get("_sub_min_dist")
+        if min_d is None:
+            min_d = run["metrics"]["min_peer_distance_m"]
         passed = split_ok and (min_d is None or min_d >= SAFE_COLLISION_FLOOR_M)
         self._log_step(
             run,
@@ -812,6 +841,8 @@ class FleetTestRunner:
     def _public_snapshot(self, run: dict[str, Any]) -> dict[str, Any]:
         return {
             "run_id": run["run_id"],
+            "git_sha": run.get("git_sha", "unknown"),
+            "suite_version": run.get("suite_version", SUITE_VERSION),
             "scenario": run["scenario"],
             "title": SCENARIO_META.get(run["scenario"], {}).get("title", run["scenario"]),
             "status": run["status"],
@@ -866,6 +897,8 @@ class FleetTestRunner:
             now = _now_iso()
             run: dict[str, Any] = {
                 "run_id": run_id,
+                "git_sha": _resolve_git_sha(),
+                "suite_version": SUITE_VERSION,
                 "scenario": scenario,
                 "status": "RUNNING",
                 "passed": None,

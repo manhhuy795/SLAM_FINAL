@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 TaskStatus = Literal[
@@ -74,6 +74,16 @@ class TaskProofCreate(BaseModel):
     image_path: str
     verification_status: VerificationStatus = "PENDING"
     confirmed_by: int | None = None
+
+    @field_validator("image_path")
+    @classmethod
+    def validate_image_path(cls, value: str) -> str:
+        raw = (value or "").strip()
+        if not raw:
+            raise ValueError("image_path cannot be empty")
+        if "\x00" in raw or "\\" in raw or ".." in raw.split("/"):
+            raise ValueError("image_path contains forbidden path traversal characters")
+        return raw
 
 
 class TaskProofOut(BaseModel):

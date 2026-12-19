@@ -85,7 +85,7 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
       setLoadError(err?.message || 'Không tải được trạng thái điều phối.');
     }
   }, []);
-  const { busyKey, feedback, run } = useFleetCommand(refresh);
+  const { busyKey, urgentBusyKey, feedback, run, runUrgent } = useFleetCommand(refresh);
 
   useEffect(() => {
     let active = true;
@@ -208,12 +208,12 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
           <button
             type="button"
             className="fleet-estop-button"
-            disabled={Boolean(busyKey) || alert.bothOffline}
-            title={alert.bothOffline ? 'Cả 2 xe đều ngoại tuyến' : 'Dừng khẩn cấp cả AMR-01 và LINE-01'}
-            onClick={() => run('fleet_estop', () => triggerFleetEstop())}
+            disabled={urgentBusyKey === 'fleet_estop'}
+            title="Dừng khẩn cấp cả AMR-01 và LINE-01 (luôn khả dụng kể cả khi có lệnh khác đang chờ)"
+            onClick={() => runUrgent('fleet_estop', () => triggerFleetEstop())}
           >
             <OctagonAlert size={16} aria-hidden="true" />
-            {busyKey === 'fleet_estop' ? 'Đang dừng…' : 'E-STOP toàn đội'}
+            {urgentBusyKey === 'fleet_estop' ? 'Đang dừng…' : 'E-STOP toàn đội'}
           </button>
         </div>
         <p className="fleet-status-text">{alert.text}</p>
@@ -544,11 +544,11 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
                 <button
                   type="button"
                   className="danger-outline-button"
-                  disabled={amrOffline || Boolean(busyKey)}
-                  onClick={() => run('amr_estop', () => sendFleetAmrCommand({ action: 'estop' }))}
+                  disabled={urgentBusyKey === 'amr_estop'}
+                  onClick={() => runUrgent('amr_estop', () => sendFleetAmrCommand({ action: 'estop' }))}
                 >
                   <Lock size={14} aria-hidden="true" />
-                  Khóa E-STOP
+                  {urgentBusyKey === 'amr_estop' ? 'Đang khóa…' : 'Khóa E-STOP'}
                 </button>
               )}
             </div>

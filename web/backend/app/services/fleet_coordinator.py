@@ -203,6 +203,14 @@ class FleetCoordinator:
             self.pending_agv_command: Optional[Dict[str, Any]] = None
             self.queued_agv_command: Optional[Dict[str, Any]] = None
             self._agv_cmd_seq: int = 0
+            self._last_agv_ack_id: int = 0
+            self._unacked_stop_cmd_id: int = 0
+            self._estop_state: Dict[str, Any] = {
+                "active": False,
+                "requested_at": None,
+                "agv_cmd_id": None,
+                "amr_cancel_requested": False,
+            }
 
             # AMR_01 fleet coordination state
             self.queued_amr_command: Optional[Dict[str, Any]] = None
@@ -363,6 +371,8 @@ class FleetCoordinator:
             "robot_id": self.amr_id,
             "connected": connected,
             "nav2_online": bool(ros_st.get("nav2_online")),
+            "lidar_online": ros_st.get("lidar_online"),
+            "lidar_status": ros_st.get("lidar_status"),
             "nav_state": nav_state,
             "estop_active": estop_active,
             "linear_mps": round(linear_mps, 3),
@@ -399,7 +409,29 @@ class FleetCoordinator:
             if 0 < cid < 2_000_000_000 and cid > self._agv_cmd_seq:
                 self._agv_cmd_seq = cid
 
-    def _queue_agv_cmd(self, cmd: str, station: str = "", reason: str = "") -> Dict[str, Any]:
+    def _queue_agv_cmd(
+        self,
+        cmd: str,
+        station: str = "",
+        reason: str = "",
+        *,
+        allow_override_stop: bool = False,
+    ) -> Dict[str, Any]:
+        # Protect an unconsumed emergency STOP from being silently overwritten by a non-STOP
+        # motion command while LINE-01 has not yet acknowledged the STOP or stopped moving.
+        pending = self.pending_agv_command
+        is_stop = str(cmd or "").strip().upper() == "STOP"
+        if (
+            not is_stop
+            and not allow_override_stop
+            and pending is not None
+            and str(pending.get("cmd", "")).strip().upper() == "STOP"
+            and int(pending.get("cmd_id", 0) or 0) > self._last_agv_ack_id
+        ):
+            agv_state = str(self.agv_telemetry.get("state", "IDLE") or "IDLE").upper()
+            if self.is_agv_connected() and agv_state not in AGV_STOPPED_STATES:
+                return pending
+
         # Keep cmd_id strictly within signed 32-bit int range for ESP32-S3 firmware
         # (net_telemetry.cpp parses cmd_id into `int` and accepts incomingId > lastAckId or incomingId == 1).
         self._agv_cmd_seq += 1
@@ -413,6 +445,9 @@ class FleetCoordinator:
             "reason": reason,
             "ts": round(time.time(), 3),
         }
+        if is_stop:
+            pkt["priority"] = "EMERGENCY"
+            self._unacked_stop_cmd_id = self._agv_cmd_seq
         self.pending_agv_command = pkt
         return pkt
 
@@ -858,10 +893,20 @@ class FleetCoordinator:
                 return effects
 
             nearest_obs = amr["nearest_obstacle_m"]
-            try:
-                obstacle_clear = (nearest_obs is None) or (float(nearest_obs) > RESUME_MIN_OBSTACLE_M)
-            except (TypeError, ValueError):
-                obstacle_clear = True
+            lidar_online = amr.get("lidar_online")
+            lidar_status = str(amr.get("lidar_status") or "").upper()
+            if lidar_online is False or lidar_status in ("OFFLINE", "STALE"):
+                obstacle_clear = False
+            elif nearest_obs is None:
+                # Allow legacy test stubs that omit lidar_online/nearest_obstacle_m; real Pi 5
+                # web_bridge always populates lidar_online and lidar_status.
+                obstacle_clear = lidar_online is not False
+            else:
+                try:
+                    obs_val = float(nearest_obs)
+                    obstacle_clear = math.isfinite(obs_val) and obs_val > RESUME_MIN_OBSTACLE_M
+                except (TypeError, ValueError):
+                    obstacle_clear = False
 
             # AMR-01 only driving past a parked LINE-01 towards a goal well clear of it: Nav2/LiDAR
             # handle the static obstacle, and the 0.40 m critical ring below still always stops AMR-01.
@@ -995,7 +1040,10 @@ class FleetCoordinator:
                         if cancelled is not None:
                             effects["nav_status"] = cancelled
 
-                # 2) AGV emergency brake: <= 0.36 m immediate, <= 0.40 m when AMR stopped or in lane
+                # 2) AGV emergency brake: <= 0.36 m immediate, <= 0.40 m when AMR stopped or in lane.
+                # When closing-speed history is still insufficient (< 2 telemetry samples), fail-safe
+                # inside the <= 0.40 m stop band instead of waiting for a second sample.
+                no_history = len(self._dist_history) < 2
                 need_agv_stop = (
                     dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M
                     or (dist <= PROXIMITY_AGV_STOP_M and amr_stopped)
@@ -1011,7 +1059,7 @@ class FleetCoordinator:
                         (dist <= 0.28 and closing_in)
                         or (
                             dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M
-                            and agv_approaching
+                            and (agv_approaching or (no_history and closing_in))
                             and not resume_grace_active
                         )
                     )
@@ -1019,7 +1067,11 @@ class FleetCoordinator:
                 )
                 normal_agv_stop = (
                     need_agv_stop
-                    and (agv_approaching or (dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M and closing_in))
+                    and (
+                        agv_approaching
+                        or (dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M and closing_in)
+                        or (no_history and closing_in)
+                    )
                     and (now - self._last_agv_stop_ts) >= 2.0
                 )
                 if agv_moving and effects["agv_cmd"] is None and (imminent_contact or normal_agv_stop):
@@ -1219,8 +1271,13 @@ class FleetCoordinator:
             if raw_ack is None:
                 raw_ack = payload.get("ack_id", 0)
             ack_id = int(raw_ack or 0)
-            if 0 < ack_id < 2_000_000_000 and ack_id > self._agv_cmd_seq:
-                self._agv_cmd_seq = ack_id
+            if 0 < ack_id < 2_000_000_000:
+                if ack_id > self._last_agv_ack_id:
+                    self._last_agv_ack_id = ack_id
+                if ack_id > self._agv_cmd_seq:
+                    self._agv_cmd_seq = ack_id
+                if self._unacked_stop_cmd_id > 0 and ack_id >= self._unacked_stop_cmd_id:
+                    self._unacked_stop_cmd_id = 0
             if ack_id > 0 and self.pending_agv_command and int(self.pending_agv_command.get("cmd_id", 0)) <= ack_id:
                 self.pending_agv_command = None
             effects = self._evaluate_safety()
@@ -1315,7 +1372,7 @@ class FleetCoordinator:
                 self._clear_yield_and_queue()
                 nav_status = None
                 try:
-                    nav_status = self.navigation_state.create_cancel()
+                    nav_status = self.navigation_state.create_cancel(force_clear=False)
                 except ValueError:
                     pass
                 return 200, {"status": "success", "message": "Đã gửi lệnh hủy điều hướng AMR-01"}, nav_status
@@ -1324,13 +1381,19 @@ class FleetCoordinator:
                 self._clear_yield_and_queue()
                 nav_status = None
                 try:
-                    nav_status = self.navigation_state.create_cancel()
+                    nav_status = self.navigation_state.create_cancel(force_clear=False)
                 except ValueError:
                     pass
                 self.ros_state.enqueue_hardware_command({"action": "ENGAGE_ESTOP"})
-                return 200, {"status": "success", "message": "Đã gửi lệnh khóa E-STOP AMR-01"}, nav_status
+                return 200, {
+                    "status": "success",
+                    "delivery_state": "QUEUED",
+                    "confirmed": False,
+                    "message": "Đã xếp hàng lệnh khóa E-STOP AMR-01 (chờ xác nhận từ phần cứng)",
+                }, nav_status
 
             if act in ("release_estop", "unlock"):
+                self._estop_state["active"] = False
                 self.ros_state.enqueue_hardware_command({"action": "RELEASE_ESTOP"})
                 return 200, {"status": "success", "message": "Đã gửi lệnh mở khóa E-STOP AMR-01"}, None
 
@@ -1348,7 +1411,8 @@ class FleetCoordinator:
                 return 200, {"status": "success", "message": "Đã gửi lệnh dừng khẩn cấp AGV_Ver2", "command": cmd}
 
             if act == "start":
-                cmd = self._queue_agv_cmd("START", reason="operator_start")
+                self._estop_state["active"] = False
+                cmd = self._queue_agv_cmd("START", reason="operator_start", allow_override_stop=True)
                 return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
 
             direct_cmds = {
@@ -1482,8 +1546,79 @@ class FleetCoordinator:
 
             return 400, {"status": "error", "message": f"Lệnh AGV không được hỗ trợ: '{act}'"}
 
+    def _build_estop_status_locked(self, amr: Dict[str, Any], agv: Dict[str, Any]) -> Dict[str, Any]:
+        es = self._estop_state
+        if not es.get("active"):
+            return {
+                "active": False,
+                "delivery_state": "IDLE",
+                "confirmed": False,
+                "requested_at": None,
+            }
+        agv_cmd_id = int(es.get("agv_cmd_id") or 0)
+        agv_acked = bool(agv_cmd_id > 0 and self._last_agv_ack_id >= agv_cmd_id)
+        agv_stopped = bool(agv["connected"] and not agv["moving"])
+        if not agv["connected"]:
+            agv_delivery = "OFFLINE_UNCONFIRMED"
+        elif agv_acked and agv_stopped:
+            agv_delivery = "CONFIRMED_STOPPED"
+        elif agv_acked:
+            agv_delivery = "ACKED_WAITING_STOP"
+        else:
+            agv_delivery = "QUEUED"
+
+        amr_stopped = bool(
+            amr["connected"]
+            and amr["estop_active"]
+            and abs(float(amr.get("linear_mps") or 0.0)) < 0.02
+            and amr["nav_state"] not in ("SENDING", "NAVIGATING")
+        )
+        if not amr["connected"]:
+            amr_delivery = "OFFLINE_UNCONFIRMED"
+        elif amr_stopped:
+            amr_delivery = "CONFIRMED_STOPPED"
+        elif amr["estop_active"]:
+            amr_delivery = "ACKED_WAITING_STOP"
+        else:
+            amr_delivery = "QUEUED"
+
+        online_states = [s for s in (amr_delivery, agv_delivery) if s != "OFFLINE_UNCONFIRMED"]
+        if not online_states:
+            overall = "OFFLINE_UNCONFIRMED"
+            confirmed = False
+        elif all(s == "CONFIRMED_STOPPED" for s in online_states) and len(online_states) == 2:
+            overall = "CONFIRMED_STOPPED"
+            confirmed = True
+        elif all(s in ("CONFIRMED_STOPPED", "ACKED_WAITING_STOP") for s in online_states):
+            overall = "ACKED_WAITING_STOP"
+            confirmed = False
+        else:
+            overall = "QUEUED"
+            confirmed = False
+
+        return {
+            "active": True,
+            "delivery_state": overall,
+            "confirmed": confirmed,
+            "requested_at": es.get("requested_at"),
+            "amr": {
+                "connected": amr["connected"],
+                "delivery_state": amr_delivery,
+                "hardware_estop_active": bool(amr["estop_active"]),
+                "physically_stopped": amr_stopped,
+            },
+            "agv": {
+                "connected": agv["connected"],
+                "delivery_state": agv_delivery,
+                "cmd_id": agv_cmd_id or None,
+                "acked": agv_acked,
+                "physically_stopped": agv_stopped,
+            },
+        }
+
     def engage_fleet_estop(self) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
         with self._lock:
+            now = round(time.time(), 3)
             self._clear_yield_and_queue()
             self.agv_target_station = ""
             self.queued_agv_command = None
@@ -1492,14 +1627,26 @@ class FleetCoordinator:
             agv_cmd = self._queue_agv_cmd("STOP", reason="fleet_estop")
             nav_status = None
             try:
-                nav_status = self.navigation_state.create_cancel()
+                nav_status = self.navigation_state.create_cancel(force_clear=False)
             except ValueError:
                 pass
             self.ros_state.enqueue_hardware_command({"action": "ENGAGE_ESTOP"})
+            self._estop_state = {
+                "active": True,
+                "requested_at": now,
+                "agv_cmd_id": int(agv_cmd["cmd_id"]),
+                "amr_cancel_requested": nav_status is not None,
+            }
+            amr = self.get_amr_summary()
+            agv = self.get_agv_summary(now)
+            estop_status = self._build_estop_status_locked(amr, agv)
             return (
                 {
                     "status": "success",
-                    "message": "Đã kích hoạt E-STOP toàn đội (AMR-01 + AGV_Ver2)",
+                    "delivery_state": estop_status["delivery_state"],
+                    "confirmed": estop_status["confirmed"],
+                    "estop_status": estop_status,
+                    "message": "Đã phát lệnh E-STOP toàn đội (AMR-01 + AGV_Ver2) — chờ xác nhận dừng vật lý",
                     "agv_command": agv_cmd,
                 },
                 nav_status,
@@ -1587,6 +1734,7 @@ class FleetCoordinator:
                 "amr_route": self._route_public(),
                 "pending_agv_command": self.pending_agv_command,
                 "station_locks": station_locks,
+                "estop_status": self._build_estop_status_locked(amr, agv),
                 "alert_level": alert_level,
                 "alert_message": alert_message,
                 "thresholds": {
