@@ -178,11 +178,19 @@ def queue_agv_command(robot_code: str, request: CommandRequest,
         if request.action not in COMMANDS or request.mission_id is not None:
             raise HTTPException(422, "Unsupported AGV command")
         cmd = COMMANDS[request.action]
+    from app.services.fleet_coordinator import fleet_coordinator
+    if fleet_coordinator.is_estop_active() and cmd.upper() not in {"STOP", "E_STOP", "ESTOP"}:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Fleet E-STOP is latched; release fleet E-STOP via /api/fleet/estop/release "
+                "before sending AGV motion commands."
+            ),
+        )
     try:
         result = agv_runtime.command(robot_code, cmd)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
-    from app.services.fleet_coordinator import fleet_coordinator
     fleet_coordinator.note_external_agv_cmd_id(result["cmd_id"])
     background_tasks.add_task(push_esp32_agv_command, result)
     queue_broadcast(background_tasks, "AGV_TELEMETRY_UPDATED",

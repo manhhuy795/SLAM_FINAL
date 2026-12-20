@@ -17,6 +17,7 @@ CANCEL_STALE_SEC = 5.0
 class NavigationState:
     def __init__(self):
         self._lock = Lock()
+        self._estop_checker = None
         self._next_command_id = 1
         self._pending = None
         self._commands = {}
@@ -37,6 +38,10 @@ class NavigationState:
             "timestamp": None,
         }
 
+    def set_estop_checker(self, checker) -> None:
+        """Register an authoritative fleet E-STOP predicate checked on every new goal."""
+        self._estop_checker = checker
+
     def create_goal(self, x, y, yaw, location=None, task=None, planning_point=None):
         from app.services.map_session import map_session
         with map_session.lock:
@@ -44,8 +49,20 @@ class NavigationState:
             return self._create_goal(x, y, yaw, location, task, planning_point,
                                      context if context.get("enabled") else None)
 
+    def _is_fleet_estop_active(self) -> bool:
+        if self._estop_checker is not None:
+            return bool(self._estop_checker())
+        if self is navigation_state:
+            from app.services.fleet_coordinator import fleet_coordinator
+            return fleet_coordinator.is_estop_active()
+        return False
+
     def _create_goal(self, x, y, yaw, location, task, planning_point, context):
         with self._lock:
+            if self._is_fleet_estop_active():
+                raise ValueError(
+                    "Fleet E-STOP is latched; release fleet E-STOP via /api/fleet/estop/release before sending navigation goals"
+                )
             if self._status["state"] in {"SENDING", "NAVIGATING"}:
                 raise ValueError("Navigation is already active")
 

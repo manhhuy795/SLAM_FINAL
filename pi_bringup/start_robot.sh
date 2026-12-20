@@ -7,6 +7,24 @@
 
 set -eo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Auto-load pi_bringup/backend.env when launched manually (outside systemd EnvironmentFile)
+# without executing shell commands or overwriting variables explicitly passed by the caller.
+if [[ -r "$SCRIPT_DIR/backend.env" ]]; then
+  while IFS= read -r _env_line || [[ -n "$_env_line" ]]; do
+    [[ "$_env_line" =~ ^[[:space:]]*(#|$) ]] && continue
+    if [[ "$_env_line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      _env_key="${BASH_REMATCH[2]}"
+      _env_val="${BASH_REMATCH[3]}"
+      _env_val="${_env_val#\"}"; _env_val="${_env_val%\"}"
+      _env_val="${_env_val#\'}"; _env_val="${_env_val%\'}"
+      if [[ -z "${!_env_key+x}" ]]; then
+        export "$_env_key=$_env_val"
+      fi
+    fi
+  done < "$SCRIPT_DIR/backend.env"
+fi
+
 BACKEND_URL="${1:-${BACKEND_URL:-${WEB_SERVER_URL:-}}}"
 LIDAR_X="${LIDAR_X:-0.0}"
 LIDAR_Y="${LIDAR_Y:-0.0}"
@@ -69,7 +87,6 @@ ENABLE_CAMERA="${ENABLE_CAMERA:-1}"
 LIDAR_WATCHDOG="${LIDAR_WATCHDOG:-1}"  # 1 = restart LD14 driver after USB re-enumeration
 CAMERA_PORT="${CAMERA_PORT:-8081}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG_DIR="$ROOT_DIR/logs"
 MAPS_DIR="$ROOT_DIR/maps"

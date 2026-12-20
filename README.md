@@ -86,7 +86,7 @@ Thông số đo trực tiếp từ mô hình CAD ([`docs/cad_renders/measurement
    - **Lớp 1 — Station Lock:** Khóa trạm đích hai chiều, xếp hàng tự động cho `AMR-01` khi `LINE-01` giữ trạm đích.
    - **Lớp 2 — CENTER Mutex:** Ngăn cắt mặt tại ngã tư trung tâm (`R = 0,35 m`) và phá vòng chờ deadlock.
    - **Lớp 3 — Dynamic Proximity Guard, Hiệu chuẩn liên hệ tọa độ & Dijkstra Pocket Routing:** Ma trận biến đổi affine 5 điểm bình phương tối thiểu đồng bộ hệ tọa độ `AMR-01 ↔ LINE-01` với phần dư nội mẫu **`0,62–1,15 cm`** (Leave-One-Out `1,44–2,97 cm`, giảm từ `4,84–14,82 cm` trước hiệu chuẩn; ghi nhận tỉ lệ scale khung SLAM vs khung danh nghĩa chênh ~`6–8%`); `AMR-01` tính tuyến vòng qua 4 góc trống (`POCKETS`) + tâm (`VIA_CENTER`, có kiểm tra khoảng hở điểm cuối hành lang tránh kẹt deadlock) giữ khoảng cách hành lang `LANE_CLEAR_M = 0,45 m`; tự phanh `LINE-01` ở `≤ 0,72 m` (làn trước) / `≤ 0,40 m` (kể cả mẫu telemetry đầu tiên hoặc sau khoảng mất telemetry `> 1,2 s`) / `≤ 0,36 m` (khẩn cấp); chặn tự chạy lại nếu LiDAR báo `OFFLINE`/`STALE` hoặc `nearest_obstacle_m` bị `None`/NaN; bảo vệ lệnh `STOP` chưa ACK khỏi bị lệnh thường ghi đè.
-   - **Lớp 4 — E-STOP có chốt khóa (Latch) & Cancel idempotent:** `engage_fleet_estop()` chốt trạng thái E-STOP toàn đội, chặn toàn bộ lệnh di chuyển mới cho cả `AMR-01` và `LINE-01` (`HTTP 409 blocked_estop`, kể cả `force=true`), từ chối mở khóa riêng từng robot và giữ nguyên lệnh `STOP` chờ cho tới khi người vận hành mở khóa tường minh qua `POST /api/fleet/estop/release`; tách rõ `QUEUED` → `ACKED_WAITING_STOP` → `CONFIRMED_STOPPED`. `NavigationState.create_cancel()` có tính idempotent mặc định; nút **E-STOP toàn đội** trên UI luôn giữ cố định vị trí (bấm nhiều lần chỉ tái kích hoạt E-STOP), còn nút **Mở khóa E-STOP** nằm ở banner riêng có xác nhận 2 bước.
+   - **Lớp 4 — E-STOP có chốt khóa toàn hệ thống (Latch) & Cancel idempotent:** `engage_fleet_estop()` chốt trạng thái E-STOP toàn đội ngay từ tầng `NavigationState.create_goal()` + `FleetCoordinator` + `/api/ros/hardware/control` + `/api/agv/{code}/command`, chặn **toàn bộ** đường phát lệnh di chuyển và mở khóa riêng lẻ (`HTTP 409`, kể cả `force=true`, `/api/ros/navigation/goal`, `/api/tasks/{id}/start|resume`, `/api/ops/*`, `RELEASE_ESTOP`/`CLEAR_FAULT_AND_ARM` trên trang Robots) và giữ nguyên lệnh `STOP` chờ cho tới khi người vận hành mở khóa tường minh qua `POST /api/fleet/estop/release`; tách rõ `QUEUED` → `ACKED_WAITING_STOP` → `CONFIRMED_STOPPED`. `NavigationState.create_cancel()` có tính idempotent mặc định; nút **E-STOP toàn đội** trên UI luôn giữ cố định vị trí (bấm nhiều lần chỉ tái kích hoạt E-STOP), còn nút **Mở khóa E-STOP** nằm ở banner riêng có xác nhận 2 bước.
    - **Chia sẻ bản đồ vật cản cố định LiDAR (`shared_lidar_map.py`, luôn tự động bật):** Chiếu điểm quét LiDAR của `AMR-01` (`/api/ros/scan-points`, lọc bền vững ≥ 3 khung liên tiếp, loại tường và thân 2 robot) lên đồ thị 8 cạnh của `LINE-01` để tự định tuyến vòng Dijkstra viền ngoài mà không cần sửa firmware AGV. Cơ chế xóa vật cản theo nguyên tắc *fail-safe*: **không tự xóa** khi gặp scan rỗng/sụt gói USB LD14, khi robot đang che vùng vật cản, hoặc khi phát hiện bất kỳ vật che khuất hẹp nào (kể cả cột `r = 3 cm`) nằm trên đường ngắm `±5°` / hành lang `±8 cm`; chỉ xóa khi có `≥ 2` tia xuyên qua tâm vật cản cũ trong nón hẹp `±4°` suốt 5 khung liên tiếp. *(Lưu ý: đây là lớp định tuyến tham khảo, không thay thế lớp an toàn proximity guard và watchdog.)*
 3. **Thị giác máy tính lai (Hybrid CV) & Lưu bằng chứng:**
    - **Pipeline vận hành (`cv_recognition.py` → `cv_recognizer/`):** YOLO11n (`yolo11n_v5b_best.pt`) + MobileNetV3-Small (`best.pth`) + OpenCV Geometry + FastSAM open-set/OOD.
@@ -197,13 +197,13 @@ SLAM_KLTN_FINAL/
 ## Hướng dẫn cài đặt & vận hành từ bản clone sạch
 
 ### Yêu cầu môi trường
-- **Windows 10/11 (máy điều khiển):** Python `3.11`, Node.js `18+` / `20`, npm, PlatformIO CLI (nếu build firmware).
+- **Windows 10/11 (máy điều khiển):** Python `3.11`, Node.js `20` / `22`, npm, PlatformIO CLI (nếu build firmware).
 - **Raspberry Pi 5 (`AMR-01`):** Ubuntu 24.04 + **ROS 2 Jazzy**.
 
 ### 1. Cài đặt & khởi tạo CSDL sạch (`warehouse_arena`)
 
 ```powershell
-# Cài phụ thuộc Backend
+# Cài phụ thuộc Backend (dùng requirements-dev.txt nếu cần chạy pytest & firmware tests)
 Set-Location F:\SLAM_KLTN_FINAL\web\backend
 py -3.11 -m pip install -r requirements.txt
 
@@ -231,8 +231,8 @@ Script khởi chạy đồng thời **Backend** (`run_dual_server.py`: chạy so
 > ```
 >
 > **Tùy chọn bảo mật môi trường LAN/triển khai:**
-> - `WRMS_FLEET_API_TOKEN`: bật middleware xác thực toàn cục (trước cả bước parse body → trả `401`) cho toàn bộ route ghi (`POST/PUT/PATCH/DELETE /api/*` trừ các route thiết bị có xác thực riêng) và `/ws/fleet/agv`. Trên Frontend, ưu tiên nhập token lúc chạy qua `localStorage.setItem("wrms_fleet_token", ...)` (tránh nhúng cứng `VITE_FLEET_API_TOKEN` vào bundle tĩnh khi triển khai công khai).
-> - `WRMS_ROS_BRIDGE_TOKEN`: xác thực toàn bộ đường giao tiếp của Pi 5 (`POST /api/ros/state|map|pose|scan-points|hardware-telemetry|navigation/command/*/status|navigation/path|real-maps/command/*/result|map-session/status` và toàn bộ route lấy lệnh `GET /api/ros/*/command`); nếu không đặt sẽ kế thừa `WRMS_FLEET_API_TOKEN`. `web_bridge_node.py` tự đọc `WRMS_ROS_BRIDGE_TOKEN` (hoặc `WRMS_FLEET_API_TOKEN`) từ môi trường/`backend.env` và đính kèm header `X-Ros-Token`.
+> - `WRMS_FLEET_API_TOKEN`: bật middleware xác thực toàn cục (trước cả bước parse body → trả `401`) cho toàn bộ route ghi (`POST/PUT/PATCH/DELETE /api/*` trừ các route thiết bị có xác thực riêng) và `/ws/fleet/agv`. Nếu không đặt khi lắng nghe `0.0.0.0`, backend sẽ in cảnh báo bảo mật ngay lúc khởi động. Trên Frontend, ưu tiên nhập token lúc chạy qua `localStorage.setItem("wrms_fleet_token", ...)` (tránh nhúng cứng `VITE_FLEET_API_TOKEN` vào bundle tĩnh khi triển khai công khai).
+> - `WRMS_ROS_BRIDGE_TOKEN`: xác thực toàn bộ đường giao tiếp của Pi 5 (`POST /api/ros/state|map|pose|scan-points|hardware-telemetry|navigation/command/*/status|navigation/path|real-maps/command/*/result|map-session/status` và toàn bộ route lấy lệnh `GET /api/ros/*/command`); nếu không đặt sẽ kế thừa `WRMS_FLEET_API_TOKEN`. `start_robot.sh` tự nạp `pi_bringup/backend.env` (không ghi đè biến truyền từ CLI) và `web_bridge_node.py` tự đính kèm header `X-Ros-Token`.
 > - `WRMS_ADMIN_TOKEN`: tách riêng quyền dùng cờ `force=true` vượt khóa xung đột / hủy cưỡng bức *(không cờ `force` nào vượt qua được chốt E-STOP toàn đội)*.
 > - `WRMS_CORS_ORIGINS` / `WRMS_ALLOW_CLOUDFLARE_TUNNEL=1`: chỉ định origin bổ sung khi truy cập từ máy khác trong LAN hoặc qua Cloudflare Tunnel.
 
@@ -265,13 +265,13 @@ pio run -d F:\SLAM_KLTN_FINAL\firmware
 | Bộ kiểm thử | Lệnh chạy | Kết quả xác minh |
 | :--- | :--- | :--- |
 | Kiểm tra bí mật & vệ sinh repo | `py -3.11 scripts/check_repo_hygiene.py` | **PASS** (0 file nhạy cảm, 0 private key / token cứng ở `HEAD`) |
-| Backend đầy đủ (`web/backend/tests`, cô lập DB qua `conftest.py`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **269 passed, 3 skipped** *(clean clone; `270 passed, 2 skipped` khi có local `logs/benchmarks/nav_20261209_*`; không ghi vào `data/wrms.db`)* |
-| Backend CI nhẹ không cần `torch` | `pytest tests/test_navigation.py ... test_warehouse_ops.py` | **113 passed, 0 failed** *(tách lazy-import `cv_recognition.py`, `tray_config.py`, `vision_test.py`)* |
-| Frontend WMS Tests & Vite Build | `node --test (Get-ChildItem web/src -Recurse -Filter *.test.js)` & `npm run build` | **35 passed, 0 failed** · Build sạch (`480,05 kB`) |
+| Backend đầy đủ (`web/backend/tests`, cô lập DB qua `conftest.py`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **270 passed, 3 skipped** *(clean clone; `271 passed, 2 skipped` khi có local `logs/benchmarks/nav_20261209_*`; không ghi vào `data/wrms.db`)* |
+| Backend CI nhẹ không cần `torch` | `pytest tests/test_navigation.py ... test_warehouse_ops.py` | **114 passed, 0 failed** *(tách lazy-import `cv_recognition.py`, `tray_config.py`, `vision_test.py`)* |
+| Frontend WMS Tests & Vite Build | `node --test (Get-ChildItem web/src -Recurse -Filter *.test.js)` & `npm run build` | **35 passed, 0 failed** · Build sạch (`480,30 kB`) |
 | Công cụ kiểm thử lưu trữ (`testing_evidence/`) | `node --test (Get-ChildItem testing_evidence/web_tools -Recurse -Filter *.test.js)` | **19 passed, 0 failed** *(JS thuần; xem ghi chú commit tái lập trong `testing_evidence/README.md`)* |
 | Firmware Python Tests (`firmware/tests`) | `py -3.11 -m pytest firmware/tests -q --tb=short -p no:cacheprovider` | **152 passed** (224 subtests, cần `pyserial`) |
 | CV Package (`cv_package/tests`) | `py -3.11 -m pytest cv_package/tests -q` | **18 passed** |
-| CV Inference, Tools & Pi Bringup | `py -3.11 -m pytest cv_inference/tests tools pi_bringup/test -q` | **81 passed, 3 skipped** *(tùy chọn `cv_eval` không đi kèm)* |
+| CV Inference, Tools & Pi Bringup | `py -3.11 -m pytest cv_inference/tests tools pi_bringup/test -q` | **82 passed, 3 skipped** *(tùy chọn `cv_eval` không đi kèm)* |
 | ROS 2 Pure-Python (`ros2_ws`: `amr_hardware`, `web_bridge`, `amr_exploration`) | `pytest` với `PYTHONPATH` từng package (bỏ qua test cần `nav_msgs`/`action_msgs`) | **272 passed** (`117 + 130 + 25`) |
 | Mô phỏng phản biện 2 robot (`seed = 7`) | `py -3.11 scripts/simulate_fleet_adversarial.py` | **960 + 60 ca: 0 deadlock, 0 ca `< 0,36 m` (`min_dist = 0,445 / 0,539 m`)** |
 

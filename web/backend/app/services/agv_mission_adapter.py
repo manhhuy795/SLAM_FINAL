@@ -58,6 +58,11 @@ class AgvMissionAdapter:
 
     def _context(self, db, task, *, require_rack=True):
         self._enabled()
+        from app.services.fleet_coordinator import fleet_coordinator
+        if fleet_coordinator.is_estop_active():
+            raise AgvMissionConflict(
+                "Fleet E-STOP is latched; release fleet E-STOP via /api/fleet/estop/release first"
+            )
         robot = self._owner(db, task)
         maps = db.scalars(select(SavedMap).where(SavedMap.is_selected.is_(True)).limit(2)).all()
         if len(maps) != 1:

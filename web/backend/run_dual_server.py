@@ -30,6 +30,12 @@ async def _serve_dual() -> None:
     http_port = int(os.getenv("WRMS_PORT", "8000") or 8000)
     https_port = int(os.getenv("WRMS_HTTPS_PORT", "8443") or 8443)
     disable_https = os.getenv("WRMS_DISABLE_HTTPS", "0").strip().lower() in ("1", "true", "yes")
+    if host not in ("127.0.0.1", "localhost", "::1") and not os.getenv("WRMS_FLEET_API_TOKEN", "").strip():
+        print(
+            f"[WRMS] SECURITY WARNING: Binding {host}:{http_port} with WRMS_FLEET_API_TOKEN unset "
+            "(write endpoints open on LAN). Set WRMS_FLEET_API_TOKEN for token-enforced operation.",
+            flush=True,
+        )
 
     http_config = uvicorn.Config(
         app,

@@ -53,6 +53,7 @@ export default function Robots({
   const [navStatus, setNavStatus] = useState(null);
   const [amrTelemetry, setAmrTelemetry] = useState(null);
   const [hwBusy, setHwBusy] = useState(false);
+  const [hwError, setHwError] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -271,6 +272,7 @@ export default function Robots({
 
   async function handleHardwareControl(action) {
     setHwBusy(true);
+    setHwError('');
     try {
       if (
         action === 'CLEAR_FAULT_AND_ARM'
@@ -289,6 +291,7 @@ export default function Robots({
       );
     } catch (err) {
       console.error(err);
+      setHwError(err?.message || 'Không thể gửi lệnh điều khiển phần cứng.');
     } finally {
       window.setTimeout(() => setHwBusy(false), 700);
     }
@@ -410,6 +413,23 @@ export default function Robots({
               </div>
             </div>
           </div>
+
+          {hwError && (
+            <div
+              role="alert"
+              style={{
+                marginBottom: 12,
+                padding: '8px 12px',
+                borderRadius: 8,
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                color: '#991b1b',
+                fontSize: 13,
+              }}
+            >
+              {hwError}
+            </div>
+          )}
 
           <div ref={tabsRef} className="robot-detail-tabs">
             <RobotTab active={tab === 'overview'} onClick={() => setTab('overview')} label="Tổng quan" />

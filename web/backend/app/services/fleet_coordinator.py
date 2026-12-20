@@ -191,6 +191,12 @@ class FleetCoordinator:
         self.ros_state = current_ros_state
         self._lock = threading.RLock()
         self.reset()
+        if hasattr(self.navigation_state, "set_estop_checker"):
+            self.navigation_state.set_estop_checker(self.is_estop_active)
+
+    def is_estop_active(self) -> bool:
+        """Authoritative latch check used by NavigationState and hardware/AGV routes."""
+        return bool(self._estop_state.get("active"))
 
     def reset(self) -> None:
         with self._lock:
