@@ -9,17 +9,11 @@ import threading
 import time
 from typing import Any
 
-import cv2
-import numpy as np
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 CV_RECOGNIZER_DIR = REPO_ROOT / "cv_recognizer"
-for _p in (str(REPO_ROOT), str(CV_RECOGNIZER_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
-from slam_cv_recognizer import SLAMCVRecognizer
 from app.services.tray_config import (
     evaluate_tray_framing,
     get_tray_config,
@@ -33,7 +27,12 @@ _inference_lock = threading.Lock()
 
 
 @lru_cache(maxsize=1)
-def get_recognizer() -> SLAMCVRecognizer:
+def get_recognizer():
+    for _p in (str(REPO_ROOT), str(CV_RECOGNIZER_DIR)):
+        if _p not in sys.path:
+            sys.path.insert(0, _p)
+    from slam_cv_recognizer import SLAMCVRecognizer
+
     fastsam_file = CV_RECOGNIZER_DIR / "FastSAM-s.pt"
     return SLAMCVRecognizer(
         yolo_path=str(CV_RECOGNIZER_DIR / "yolo11n_v5b_best.pt"),
@@ -58,6 +57,9 @@ def predict_image(
 ) -> dict[str, Any]:
     """apply_ignore_regions: drop fixed clutter (tray_config IGNORE_REGIONS, e.g. the camera
     mount post). Only valid for frames from the robot's own tray camera."""
+    import cv2
+    import numpy as np
+
     cfg = get_tray_config()
     rgb_image = _decode_rgb(image_bytes)
     bgr_image = cv2.cvtColor(np.asarray(rgb_image), cv2.COLOR_RGB2BGR)

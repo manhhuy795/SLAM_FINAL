@@ -65,11 +65,12 @@ def validate_agv_camera_url(raw_url: str | None) -> str:
             "Địa chỉ camera phải là IPv4 nội bộ cụ thể (ví dụ 192.168.1.55), không dùng tên miền."
         ) from exc
 
+    allow_loopback = os.getenv("WRMS_ALLOW_LOOPBACK_CAMERA", "0").strip().lower() in ("1", "true", "yes")
     is_allowed_private = (
         ip in ipaddress.IPv4Network("10.0.0.0/8")
         or ip in ipaddress.IPv4Network("172.16.0.0/12")
         or ip in ipaddress.IPv4Network("192.168.0.0/16")
-        or ip == ipaddress.IPv4Address("127.0.0.1")
+        or (allow_loopback and ip == ipaddress.IPv4Address("127.0.0.1"))
     )
     if not is_allowed_private or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
         raise ValueError("Chỉ cho phép địa chỉ IPv4 mạng LAN nội bộ (192.168.x.x, 10.x.x.x, 172.16-31.x.x).")

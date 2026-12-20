@@ -421,20 +421,27 @@ class FleetCoordinator:
         *,
         allow_override_stop: bool = False,
     ) -> Dict[str, Any]:
-        # Protect an unconsumed emergency STOP from being silently overwritten by a non-STOP
-        # motion command while LINE-01 has not yet acknowledged the STOP or stopped moving.
+        # Protect an unconsumed emergency STOP (or latched fleet E-STOP) from being silently
+        # overwritten by any non-STOP command before LINE-01 acknowledges STOP or E-STOP is released.
         pending = self.pending_agv_command
         is_stop = str(cmd or "").strip().upper() == "STOP"
-        if (
-            not is_stop
-            and not allow_override_stop
-            and pending is not None
-            and str(pending.get("cmd", "")).strip().upper() == "STOP"
-            and int(pending.get("cmd_id", 0) or 0) > self._last_agv_ack_id
-        ):
-            agv_state = str(self.agv_telemetry.get("state", "IDLE") or "IDLE").upper()
-            if self.is_agv_connected() and agv_state not in AGV_STOPPED_STATES:
-                return pending
+        if not is_stop and not allow_override_stop:
+            if self._estop_state.get("active"):
+                if pending is not None and str(pending.get("cmd", "")).strip().upper() == "STOP":
+                    return pending
+                return self._queue_agv_cmd("STOP", reason="fleet_estop_latched")
+            if (
+                pending is not None
+                and str(pending.get("cmd", "")).strip().upper() == "STOP"
+                and int(pending.get("cmd_id", 0) or 0) > self._last_agv_ack_id
+            ):
+                agv_state = str(self.agv_telemetry.get("state", "IDLE") or "IDLE").upper()
+                pending_reason = str(pending.get("reason", "") or "").lower()
+                if (
+                    "estop" in pending_reason
+                    or (self.is_agv_connected() and agv_state not in AGV_STOPPED_STATES)
+                ):
+                    return pending
 
         # Keep cmd_id strictly within signed 32-bit int range for ESP32-S3 firmware
         # (net_telemetry.cpp parses cmd_id into `int` and accepts incomingId > lastAckId or incomingId == 1).
@@ -797,8 +804,10 @@ class FleetCoordinator:
             return None
 
     def _compute_closing_metrics(self, now: float, dist: float) -> Tuple[bool, bool, float]:
-        prev_dist = self._prev_peer_dist
         self._dist_history = [(ts, d) for ts, d in self._dist_history if (now - ts) <= 1.2]
+        # Expire stale _prev_peer_dist once all history samples fell outside the 1.2 s window
+        # (P0-01 gap fix: reconnect/resume after telemetry dropout must behave as cold-start).
+        prev_dist = self._prev_peer_dist if self._dist_history else None
 
         ref_ts: Optional[float] = None
         ref_dist: Optional[float] = None
@@ -835,6 +844,13 @@ class FleetCoordinator:
                 effects["nav_status"] = reaped
             amr = self.get_amr_summary()
             agv = self.get_agv_summary(now)
+
+            if self._estop_state.get("active"):
+                # Fleet E-STOP is latched: never auto-resume, auto-release, or advance detours/routes.
+                if agv["connected"] and agv["moving"] and (now - self._last_agv_stop_ts) >= 0.5:
+                    self._last_agv_stop_ts = now
+                    effects["agv_cmd"] = self._queue_agv_cmd("STOP", reason="fleet_estop_latched")
+                return effects
 
             if not amr["connected"]:
                 return effects
@@ -902,9 +918,9 @@ class FleetCoordinator:
             if lidar_online is False or lidar_status in ("OFFLINE", "STALE"):
                 obstacle_clear = False
             elif nearest_obs is None:
-                # Allow legacy test stubs that omit lidar_online/nearest_obstacle_m; real Pi 5
-                # web_bridge always populates lidar_online and lidar_status.
-                obstacle_clear = lidar_online is not False
+                # Fail closed whenever LiDAR status is reported (real Pi 5 bridge); only legacy
+                # unit-test stubs that omit all LiDAR status fields (None / "") pass through.
+                obstacle_clear = (lidar_online is None and lidar_status == "")
             else:
                 try:
                     obs_val = float(nearest_obs)
@@ -1397,6 +1413,12 @@ class FleetCoordinator:
         act = (action or "").strip().lower()
         with self._lock:
             if act in ("goto_station", "goto", "dispatch"):
+                if self._estop_state.get("active") and not force:
+                    return 409, {
+                        "status": "blocked_estop",
+                        "blocked": True,
+                        "message": "E-STOP toàn đội đang khóa — hãy mở khóa E-STOP trước khi điều khiển AMR-01.",
+                    }, None
                 st = (station or "").strip().upper()
                 if st not in AMR_STATION_COORDS and st != "HOME_STANDBY":
                     return 400, {"status": "error", "message": f"Trạm không hợp lệ: '{st}'"}, None
@@ -1499,10 +1521,20 @@ class FleetCoordinator:
                 cmd = self._queue_agv_cmd("STOP", reason="operator_stop")
                 return 200, {"status": "success", "message": "Đã gửi lệnh dừng khẩn cấp AGV_Ver2", "command": cmd}
 
-            if act == "start":
+            if act in ("start", "release_estop", "unlock"):
                 self._estop_state["active"] = False
-                cmd = self._queue_agv_cmd("START", reason="operator_start", allow_override_stop=True)
-                return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
+                if act == "start":
+                    cmd = self._queue_agv_cmd("START", reason="operator_start", allow_override_stop=True)
+                    return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
+                return 200, {"status": "success", "message": "Đã mở khóa E-STOP toàn đội cho AGV_Ver2"}
+
+            if self._estop_state.get("active") and not force:
+                return 409, {
+                    "status": "blocked_estop",
+                    "blocked": True,
+                    "message": "E-STOP toàn đội đang khóa — không thể phát lệnh di chuyển AGV_Ver2 cho tới khi mở khóa E-STOP.",
+                    "pending_command": self.pending_agv_command,
+                }
 
             direct_cmds = {
                 "reset_odom": ("RESET_ODOM", "Đã gửi lệnh đặt lại Odometry AGV_Ver2"),
@@ -1798,6 +1830,25 @@ class FleetCoordinator:
                 nav_status,
             )
 
+    def release_fleet_estop(self) -> Dict[str, Any]:
+        """Explicitly release latched fleet E-STOP for both AMR-01 and LINE-01."""
+        with self._lock:
+            self._estop_state = {
+                "active": False,
+                "requested_at": None,
+                "agv_cmd_id": None,
+                "amr_cancel_requested": False,
+            }
+            self.ros_state.enqueue_hardware_command({"action": "RELEASE_ESTOP"})
+            amr = self.get_amr_summary()
+            agv = self.get_agv_summary()
+            estop_status = self._build_estop_status_locked(amr, agv)
+            return {
+                "status": "success",
+                "estop_status": estop_status,
+                "message": "Đã mở khóa E-STOP toàn đội (AMR-01 + AGV_Ver2).",
+            }
+
     def _route_public(self) -> Optional[Dict[str, Any]]:
         route = self.amr_route
         if not route:
@@ -1828,7 +1879,10 @@ class FleetCoordinator:
 
             alert_level = "ok"
             alert_message = ""
-            if amr["connected"] and amr["estop_active"]:
+            if self._estop_state.get("active"):
+                alert_level = "danger"
+                alert_message = "E-STOP toàn đội đang chốt khóa — cần mở khóa E-STOP trước khi chạy lại"
+            elif amr["connected"] and amr["estop_active"]:
                 alert_level = "danger"
                 alert_message = "AMR-01 đang khóa E-STOP"
             elif agv["connected"] and agv.get("off_line"):

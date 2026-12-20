@@ -4,8 +4,8 @@ Exercises the REAL ``FleetCoordinator``, ``fleet_routing``, and ``NavigationStat
   1. Moving-AGV matrix: all distinct station pairs (AMR src->dst, AGV src->dst) across 3 physical
      profiles (v_agv = 0.12 / 0.28 / 0.35 m/s, braking coast = 0.14-0.18 m, bridge cancel delay =
      0.3-1.0 s, Nav2 startup delay = 0.8 s, +-1 cm pose jitter).
-  2. Parked-AGV bypass matrix: all 80 valid cases where LINE-01 is parked on a station while
-     AMR-01 navigates between two other stations.
+  2. Parked-AGV bypass matrix: all 60 valid cases (5×4×3 distinct station triples) where LINE-01
+     is parked on a station while AMR-01 navigates between two other stations.
 
 Usage:
     py -3.11 scripts/simulate_fleet_adversarial.py

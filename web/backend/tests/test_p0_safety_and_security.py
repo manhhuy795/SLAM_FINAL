@@ -76,14 +76,75 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
             "target_station": "", "x": amr["map_x"], "y": amr["map_y"] - 0.60,
         })
         self.assertIsNone(eff1.get("agv_cmd"))
-        # Sample 2: simulate AGV already passed and receding (0.37 -> 0.39 m)
+        # Sample 2: live receding sample within the 1.2 s window (0.37 -> 0.39 m) -> no STOP
+        import time
         fc._prev_peer_dist = 0.37
-        fc._dist_history = [(0.0, 0.37)]
+        fc._dist_history = [(time.time() - 0.2, 0.37)]
         _, eff2 = fc.handle_agv_telemetry({
             "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
             "target_station": "", "x": amr["map_x"], "y": amr["map_y"] - 0.39,
         })
         self.assertIsNone(eff2.get("agv_cmd"))
+
+    def test_stale_telemetry_gap_over_1200ms_triggers_cold_start_stop_at_038m(self):
+        import time
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        amr = fc.get_amr_summary()
+        # Simulate prior close sample that is now stale (> 1.2 s old)
+        fc._prev_peer_dist = 0.35
+        fc._dist_history = [(time.time() - 2.0, 0.35)]
+        _, eff = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "", "x": amr["map_x"], "y": amr["map_y"] - 0.38,
+        })
+        cmd = eff.get("agv_cmd")
+        self.assertIsNotNone(cmd, "Stale >1.2 s telemetry gap inside <=0.40 m must fail-safe STOP")
+        self.assertEqual(cmd["cmd"], "STOP")
+
+    def test_fleet_estop_latches_and_blocks_agv_and_amr_motion_until_released(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        # Park AMR-01 at DE_DO_2 (clear of CENTER) so post-release HOME -> DE_DO_1 isn't center-blocked
+        ros.set_pose({"x": 0.99, "y": 0.69, "yaw": 0.0, "robot_id": 1})
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "IDLE", "station": "HOME",
+            "target_station": "", "x": 0.728, "y": 0.0, "ack_cmd_id": 0,
+        })
+        body, _ = fc.engage_fleet_estop()
+        stop_id = body["agv_command"]["cmd_id"]
+        self.assertTrue(fc.get_state()["estop_status"]["active"])
+
+        # Reproducing audit probe: AGV reports IDLE with ack_cmd_id=0 -> GO_TO MUST be rejected (409)
+        # and pending STOP MUST remain intact!
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "IDLE", "station": "HOME",
+            "target_station": "", "x": 0.728, "y": 0.0, "ack_cmd_id": 0,
+        })
+        code, res = fc.dispatch_agv_command("go_to", station="DE_DO_1")
+        self.assertEqual(code, 409)
+        self.assertEqual(res["status"], "blocked_estop")
+        self.assertEqual(fc.pending_agv_command["cmd"], "STOP")
+        self.assertEqual(fc.pending_agv_command["cmd_id"], stop_id)
+
+        # AMR goto must also be blocked while fleet E-STOP is latched
+        amr_code, amr_res, _ = fc.dispatch_amr_command("goto_station", station="DE_DO_1")
+        self.assertEqual(amr_code, 409)
+        self.assertEqual(amr_res["status"], "blocked_estop")
+
+        # After explicit E-STOP release + AGV STOP ACK, motion commands succeed again
+        fc.release_fleet_estop()
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "IDLE", "station": "HOME",
+            "target_station": "", "x": 0.728, "y": 0.0, "ack_cmd_id": stop_id,
+        })
+        code_ok, res_ok = fc.dispatch_agv_command("go_to", station="DE_DO_1")
+        self.assertEqual(code_ok, 200)
+        self.assertEqual(res_ok["command"]["cmd"], "GO_TO:DE_DO_1")
 
     # --- P0-04A: Non-STOP command cannot silently overwrite unacked emergency STOP ---
     def test_unacked_emergency_stop_is_not_overwritten_while_agv_moving(self):
@@ -142,6 +203,19 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
             "target_station": "", "x": 1.455, "y": 0.812,
         })
         self.assertIsNone(eff_nan.get("nav_status"))
+        self.assertTrue(fc.yielding_for_agv)
+
+        # nearest_obstacle_m=None while lidar_online=True must ALSO fail closed
+        ros.set_status({
+            "bridge_online": True, "nav2_online": True,
+            "lidar_online": True, "lidar_status": "ONLINE",
+            "nearest_obstacle_m": None,
+        })
+        _, eff_none = fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "AT_STATION", "station": "DE_DO_3",
+            "target_station": "", "x": 1.455, "y": 0.812,
+        })
+        self.assertIsNone(eff_none.get("nav_status"))
         self.assertTrue(fc.yielding_for_agv)
 
         # Once LiDAR is ONLINE with clear obstacle reading -> resumes cleanly
@@ -226,6 +300,29 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
                 headers={"Authorization": "Bearer adm-secret"},
             )
             self.assertEqual(r5.status_code, 200)
+
+            # ROS write routes & fleet test routes also enforce token when configured
+            self.assertEqual(client.post("/api/ros/scan-points", json={"frame_id": "map", "points": []}).status_code, 401)
+            self.assertEqual(client.post("/api/ros/pose", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code, 401)
+            self.assertEqual(client.post("/api/ros/navigation/goal", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code, 401)
+            self.assertEqual(client.post("/api/ros/navigation/cancel").status_code, 401)
+            self.assertEqual(client.post("/api/ros/navigation/cancel?force=true").status_code, 403)
+            self.assertEqual(client.post("/api/fleet/tests/start", json={"scenario": "station_lock"}).status_code, 401)
+            # Operator token rejected for force=true cancel; admin token passes auth check
+            self.assertEqual(
+                client.post("/api/ros/navigation/cancel?force=true", headers={"X-Fleet-Token": "op-secret"}).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post("/api/ros/scan-points", json={"frame_id": "map", "points": []}, headers={"X-Fleet-Token": "op-secret"}).status_code,
+                200,
+            )
+            # E-STOP release endpoint enforces token too
+            self.assertEqual(client.post("/api/fleet/estop/release").status_code, 401)
+            self.assertEqual(
+                client.post("/api/fleet/estop/release", headers={"X-Fleet-Token": "op-secret"}).status_code,
+                200,
+            )
 
             # WS /ws/fleet/agv rejects missing token with 1008 and accepts valid token
             with self.assertRaises(WebSocketDisconnect):

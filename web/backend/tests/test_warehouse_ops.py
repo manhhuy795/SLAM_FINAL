@@ -76,7 +76,11 @@ class TestAgvCameraSsrf(unittest.TestCase):
         self.assertEqual(agv_camera.validate_agv_camera_url("192.168.1.55"), "http://192.168.1.55:8080")
         self.assertEqual(agv_camera.validate_agv_camera_url("http://10.0.0.12:8081/"), "http://10.0.0.12:8081")
         self.assertEqual(agv_camera.validate_agv_camera_url("http://172.16.5.4:8080"), "http://172.16.5.4:8080")
-        self.assertEqual(agv_camera.validate_agv_camera_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080")
+        # Loopback is blocked by default to prevent localhost blind SSRF
+        with self.assertRaises(ValueError):
+            agv_camera.validate_agv_camera_url("http://127.0.0.1:8080")
+        with patch.dict(os.environ, {"WRMS_ALLOW_LOOPBACK_CAMERA": "1"}):
+            self.assertEqual(agv_camera.validate_agv_camera_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080")
 
     def test_validate_rejects_ssrf_vectors(self):
         bad_urls = [

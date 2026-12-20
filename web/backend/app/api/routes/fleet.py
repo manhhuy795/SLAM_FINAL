@@ -49,6 +49,31 @@ def _require_fleet_operator_auth(
             raise HTTPException(status_code=401, detail="Invalid or missing fleet operator token")
 
 
+def _require_ros_bridge_auth(
+    x_ros_token: str | None = Header(default=None),
+    x_fleet_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> None:
+    expected = (os.getenv("WRMS_ROS_BRIDGE_TOKEN") or os.getenv("WRMS_FLEET_API_TOKEN") or "").strip()
+    admin_expected = (os.getenv("WRMS_ADMIN_TOKEN") or "").strip()
+    if not expected:
+        return
+    candidate = (x_ros_token or "").strip() or _extract_token(x_fleet_token, authorization)
+    ok_bridge = bool(candidate) and hmac.compare_digest(expected.encode("utf-8"), candidate.encode("utf-8"))
+    ok_admin = bool(admin_expected) and bool(candidate) and hmac.compare_digest(
+        admin_expected.encode("utf-8"), candidate.encode("utf-8")
+    )
+    if not (ok_bridge or ok_admin):
+        raise HTTPException(status_code=401, detail="Invalid or missing ROS bridge token")
+
+
+def require_fleet_operator_dep(
+    x_fleet_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+) -> None:
+    _require_fleet_operator_auth(x_fleet_token, authorization, require_admin=False)
+
+
 def _check_agv_channel_auth(x_device_token: str | None, x_fleet_token: str | None, authorization: str | None) -> tuple[bool, int, str]:
     require_agv_tok = os.getenv("WRMS_FLEET_REQUIRE_AGV_TOKEN", "0").strip().lower() in ("1", "true", "yes")
     if require_agv_tok:
@@ -232,6 +257,18 @@ def trigger_fleet_estop(
         nav_status=nav_status,
         agv_cmd=body.get("agv_command"),
     )
+    return body
+
+
+@router.post("/estop/release")
+def release_fleet_estop(
+    background_tasks: BackgroundTasks,
+    x_fleet_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+):
+    _require_fleet_operator_auth(x_fleet_token, authorization, require_admin=False)
+    body = fleet_coordinator.release_fleet_estop()
+    _broadcast_fleet_updates(background_tasks)
     return body
 
 

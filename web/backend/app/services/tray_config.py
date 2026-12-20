@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-import cv2
-import numpy as np
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -32,17 +30,12 @@ _DEFAULTS: dict[str, Any] = {
 
 _INT_KEYS = {"MAX_ITEMS_PER_TRIP", "CAMERA_ROTATE", "CAPTURE_FLUSH_FRAMES"}
 
-_ROTATE_CODES = {
-    0: None,
-    90: cv2.ROTATE_90_CLOCKWISE,
-    180: cv2.ROTATE_180,
-    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
-}
+_VALID_ROTATES = {0, 90, 180, 270}
 
 
 def normalize_camera_rotate(value: Any) -> int:
     deg = int(value) % 360
-    if deg not in _ROTATE_CODES:
+    if deg not in _VALID_ROTATES:
         raise ValueError(f"Unsupported CAMERA_ROTATE={value}; expected one of 0, 90, 180, 270")
     return deg
 
@@ -86,17 +79,27 @@ def get_tray_config(config_path: Path | None = None) -> dict[str, Any]:
     return cfg
 
 
-def rotate_bgr_image(img_bgr: np.ndarray, rotate_deg: int) -> np.ndarray:
-    code = _ROTATE_CODES[normalize_camera_rotate(rotate_deg)]
-    if code is None:
+def rotate_bgr_image(img_bgr: Any, rotate_deg: int) -> Any:
+    deg = normalize_camera_rotate(rotate_deg)
+    if deg == 0:
         return img_bgr
-    return cv2.rotate(img_bgr, code)
+    import cv2
+
+    rotate_codes = {
+        90: cv2.ROTATE_90_CLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+    }
+    return cv2.rotate(img_bgr, rotate_codes[deg])
 
 
 def rotate_jpeg_bytes(jpeg_bytes: bytes, rotate_deg: int) -> bytes:
     deg = normalize_camera_rotate(rotate_deg)
     if deg == 0:
         return jpeg_bytes
+    import cv2
+    import numpy as np
+
     arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None or img.size == 0:

@@ -8,13 +8,29 @@ export const API_BASE = (
 const API_BASE_URL = API_BASE;
 
 
+function getOptionalFleetToken() {
+  const envTok = (import.meta.env.VITE_FLEET_API_TOKEN || "").trim();
+  if (envTok) return envTok;
+  if (typeof window !== "undefined") {
+    try {
+      return (window.localStorage.getItem("wrms_fleet_token") || "").trim();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+
 async function request(path, options = {}) {
+  const fleetToken = getOptionalFleetToken();
   const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
     headers: {
       ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...(fleetToken ? { "X-Fleet-Token": fleetToken } : {}),
       ...options.headers,
     },
-    ...options,
   });
 
   if (!response.ok) {
@@ -398,6 +414,9 @@ export const sendFleetAgvCommand = (data) => request("/fleet/agv/command", {
 export const triggerFleetEstop = () => request("/fleet/estop", {
   method: "POST",
 });
+export const releaseFleetEstop = () => request("/fleet/estop/release", {
+  method: "POST",
+});
 export const getSharedLidarMap = () => request("/fleet/shared-map");
 export const configureSharedLidarMap = (data) => request("/fleet/shared-map/config", {
   method: "POST",
@@ -472,17 +491,3 @@ export const captureAndPredictPhoneCamera = (data = {}) => request("/phone-camer
   method: "POST",
   body: JSON.stringify(data),
 });
-
-// ======================
-// 1-CLICK 2-ROBOT AUTOMATED TEST SUITE
-// ======================
-export const getFleetTestState = () => request("/fleet/tests/state");
-export const startFleetTest = (data) => request("/fleet/tests/start", {
-  method: "POST",
-  body: JSON.stringify(data),
-});
-export const stopFleetTest = (engageEstop = true) => request("/fleet/tests/stop", {
-  method: "POST",
-  body: JSON.stringify({ engage_estop: engageEstop }),
-});
-export const getFleetTestCsvUrl = (runId) => `${API_BASE}/fleet/tests/reports/${encodeURIComponent(runId)}/csv`;

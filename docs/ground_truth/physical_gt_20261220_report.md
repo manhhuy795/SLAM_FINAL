@@ -16,13 +16,15 @@
 
 ## 2. Bảng tổng hợp kết quả chính thức (`n = 20` điểm, đủ `20/20` cặp SLAM–GT)
 
-| Nhóm điều kiện | `n` | `GT Mean ± SD` (cm) | `GT Median` (cm) | `GT RMSE` (cm) | `GT P95` (cm) | `GT Min / Max` (cm) | `GT ≤ 6 cm` | `SLAM Mean ± SD` (cm) | `Bias (SLAM−GT)` (cm) | `MAE \|SLAM−GT\|` (cm) |
+*(Lưu ý ký hiệu: thước thép chỉ đo độ lớn không dấu `|Δx|, |Δy|`, nên cột `GT_X_m`, `GT_Y_m` trong CSV để trống có chủ đích; `Bias (SLAM−GT)` và `MAE |SLAM−GT|` dưới đây là **hiệu độ lớn vô hướng** giữa `e_SLAM` và `e_GT`, không phải bias vector 2D. Với nhóm `n = 10`, phân vị `P95` trùng với giá trị `Max`.)*
+
+| Nhóm điều kiện | `n` | `GT Mean ± SD` (cm) | `GT Median` (cm) | `GT RMSE` (cm) | `GT P95` (cm) | `GT Min / Max` (cm) | `GT ≤ 6 cm` | `SLAM Mean ± SD` (cm) | `Diff (e_SLAM−e_GT)` (cm) | `MAE \|e_SLAM−e_GT\|` (cm) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Không tải (`0 kg`)** | 10 | **3,09 ± 1,99** | 2,86 | 3,62 | 6,71 | 0,42 / 6,71 | 9/10 (90%) | 2,47 ± 0,83 | `-0,62` | **1,61** |
-| **Có tải (`1,3 kg`)** | 10 | **3,23 ± 2,08** | 3,74 | 3,78 | 5,66 | 0,00 / 5,66 | 10/10 (100%) | 2,80 ± 1,23 | `-0,43` | **1,97** |
+| **Không tải (`0 kg`)** | 10 | **3,09 ± 1,99** | 2,86 | 3,62 | 6,71 *(Max)* | 0,42 / 6,71 | 9/10 (90%) | 2,47 ± 0,83 | `-0,62` | **1,61** |
+| **Có tải (`1,3 kg`)** | 10 | **3,23 ± 2,08** | 3,74 | 3,78 | 5,66 *(Max)* | 0,00 / 5,66 | 10/10 (100%) | 2,80 ± 1,23 | `-0,43` | **1,97** |
 | **Tổng hợp (`All`)** | **20** | **3,16 ± 1,98** | **3,18** | **3,70** | **5,66** | **0,00 / 6,71** | **19/20 (95%)** | **2,63 ± 1,04** | **`-0,53`** | **`1,79`** |
 
-*(Ghi chú độ ổn định định vị trên 19 lượt tự khóa `arrival.map_odom_tf_jump_cm`: trung bình **`0,52 cm`**, **`14/19` lượt = `0,00 cm`**, max `3,28 cm`.)*
+*(Khoảng tin cậy Bootstrap 95% cho `GT Mean` tổng hợp: **`[2,33; 4,02] cm`**; cluster theo trạm: `[2,69; 3,65] cm`. Độ ổn định định vị trên 19 lượt tự khóa `arrival.map_odom_tf_jump_cm`: trung bình **`0,52 cm`**, **`14/19` lượt = `0,00 cm`**, max `3,28 cm`.)*
 
 ---
 
@@ -38,29 +40,31 @@
 
 ---
 
-## 4. So sánh Trước vs. Sau hiệu chuẩn LiDAR & Lookahead (Nghiên cứu Ablation)
+## 4. So sánh cấu hình Trước vs. Sau hiệu chỉnh đồng thời (Before vs. After)
 
-| Chỉ số (`n = 20` điểm đo thước độc lập) | Trước sửa (`LIDAR_FIX +11,2°`, `lookahead 0,36 m`) | Sau sửa (`LIDAR_FIX -1,7°`, `lookahead 0,24 m`) | Mức cải thiện |
+> **Lưu ý phương pháp luận quan trọng:** Hai lượt đo Trước và Sau thay đổi **đồng thời 3 yếu tố**: (1) góc bù ngoại tham số LiDAR `+11,2° → -1,7°`, (2) tham số bộ điều khiển `lookahead_dist 0,36 → 0,24 m`, và (3) cập nhật lại tọa độ mục tiêu `Target_X/Y` của 5 trạm theo đúng tâm dấu `+` băng keo trên sàn sau khi chỉnh LiDAR (dịch chuyển `3,2–10,0 cm` so với bộ tọa độ cũ). Do đó bảng dưới đánh giá **hiệu quả tổng thể của bộ cấu hình mới so với cấu hình cũ** (Welch `p = 0,0012`), **không phải ablation đơn biến** và không quy kết toàn bộ mức giảm `−53,3%` cho riêng một yếu tố duy nhất. Giá trị `TF_jump = 6,30 cm` ở cột Trước lấy từ phân tích nhật ký bay `flight_20261220_142218.jsonl` (`157` bước nhảy), không nằm trong cột CSV trước hiệu chỉnh.
+
+| Chỉ số (`n = 20` điểm đo thước độc lập) | Cấu hình trước (`+11,2°`, `lookahead 0,36 m`, target cũ) | Cấu hình sau (`-1,7°`, `lookahead 0,24 m`, target đã chỉnh) | Mức thay đổi |
 |---|---:|---:|---:|
-| `GT Mean` (cm) | `6,76` | **`3,16`** | **-53,3%** |
+| `GT Mean` (cm) | `6,76` | **`3,16`** | **-53,3%** *(Welch `p = 0,0012`)* |
 | `GT SD` (cm) | `4,02` | **`1,98`** | **-50,7%** |
 | `GT RMSE` (cm) | `7,81` | **`3,70`** | **-52,6%** |
 | `GT P95 / Max` (cm) | `12,00 / 15,79` | **`5,66 / 6,71`** | **-52,8% / -57,5%** |
 | Đạt chuẩn `GT ≤ 6 cm` | `10/20 (50%)` | **`19/20 (95%)`** | **+45 điểm %** |
 | `SLAM Mean` (cm) | `5,60` *(17/20 cặp)* | **`2,63`** *(20/20 cặp)* | **-53,0%** |
-| `Bias (SLAM−GT)` / `MAE` (cm) | `-1,66 / 2,97` | **`-0,53 / 1,79`** | Khớp dưới `0,6 ô` bản đồ |
-| Nhảy `map→odom` (`TF_jump`) | `6,30` *(max `17,23`)* | **`0,52`** *(max `3,28`)* | **Giảm 12×** |
+| `Diff (e_SLAM−e_GT)` / `MAE` (cm) | `-1,66 / 2,97` | **`-0,53 / 1,79`** | Dưới `0,6 ô` bản đồ |
+| Nhảy `map→odom` (`TF_jump`) | `6,30` *(flight log, max `17,23`)* | **`0,52`** *(arrival log, max `3,28`)* | **Giảm 12×** |
 | Trạm `DE_DO_3` (`GT Mean`) | `11,20` | **`3,64`** | **-67,5%** |
-| Lỗi `Goal failed` tại `DE_DO_2` | `2/4 (50%)` | **`0/4 (0%)`** | Triệt tiêu hoàn toàn |
+| Lỗi `Goal failed` tại `DE_DO_2` | `2/4 (50%)` | **`0/4 (0%)`** | Triệt tiêu |
 
 ---
 
 ## 5. Kết luận khoa học và phân tích kiểm định nghiêm ngặt
-1. **Xác thực độc lập độ chính xác `~3 cm`:** Phép đo độc lập bằng thước thép cho `GT Mean = 3,16 ± 1,98 cm` (`Median = 3,18 cm`, `RMSE = 3,70 cm`, `19/20 = 95% ≤ 6 cm`), tương đồng với kết quả tự ước lượng SLAM `156` chặng ngày 13/12 (`3,11 cm` không tải / `2,98 cm` tải `1,3 kg`). Hiệu độ lớn tuyệt đối trung bình `MAE(|e_SLAM − e_GT|) = 1,79 cm` (`Bias = -0,53 cm`), nhỏ hơn kích thước `1 ô lưới` (`3 cm/pixel`) của bản đồ SLAM Toolbox.
-2. **Chặn trên/dưới cho sai số định vị 2D có dấu (`‖p_SLAM − p_GT‖₂`):** Do phép đo tay chỉ ghi độ lớn `|Δx|, |Δy|` (không gắn dấu hướng trục), từ bất đẳng thức tam giác thu được chặn chính xác cho sai số định vị 2D trung bình trong khoảng **`[1,79; 5,79] cm`** (`|e_SLAM − e_GT| ≤ ‖p_SLAM − p_GT‖₂ ≤ e_SLAM + e_GT`). Hệ số tương quan tuyến tính giữa hai độ lớn sai số là `Pearson r = +0,141` (`+0,231` trên `n = 19` điểm tự động) — giá trị thấp chủ yếu do hiệu ứng thu hẹp dải giá trị (*range restriction*, hầu hết điểm tập trung trong vùng `1–5 cm` dưới ngưỡng dừng `6 cm` của Nav2) kết hợp bước làm tròn đọc thước `±5 mm`.
-3. **Ảnh hưởng thực tế của tải trọng `1,3 kg`:** Sai số vật lý tăng nhẹ từ `3,09 cm` (`0 kg`) lên `3,23 cm` (`1,3 kg`, chênh `+1,4 mm` — nhỏ hơn độ bất định đọc thước `±5 mm`), với `10/10` lượt có tải đều đạt `≤ 6 cm` (`Max = 5,66 cm`).
-4. **Bằng chứng tầm quan trọng của hiệu chuẩn ngoại tham số LiDAR:** Chỉ riêng việc hiệu chuẩn lại góc gắn LiDAR từ `+11,2° → -1,7°` và đưa `lookahead_dist` về `0,24 m` đã giảm độ nhảy `map→odom` đi **12 lần** (`6,30 cm → 0,52 cm`) và giảm sai số dừng vật lý đi **hơn một nửa** (`6,76 cm → 3,16 cm`).
+1. **Xác thực độc lập độ chính xác lặp lại `~3 cm`:** Phép đo độc lập bằng thước thép cho `GT Mean = 3,16 ± 1,98 cm` (Bootstrap 95% CI **`[2,33; 4,02] cm`**, `Median = 3,18 cm`, `RMSE = 3,70 cm`, `19/20 = 95% ≤ 6 cm`), tương đồng với kết quả tự ước lượng SLAM `156` chặng ngày 13/12 (`3,11 cm` không tải / `2,98 cm` tải `1,3 kg`). Hiệu độ lớn tuyệt đối trung bình `MAE(|e_SLAM − e_GT|) = 1,79 cm` (`e_SLAM − e_GT = -0,53 cm`), nhỏ hơn kích thước `1 ô lưới` (`3 cm/pixel`) của bản đồ SLAM Toolbox.
+2. **Chặn trên/dưới cho sai số định vị 2D có dấu (`‖p_SLAM − p_GT‖₂`):** Do phép đo tay chỉ ghi độ lớn `|Δx|, |Δy|` (không gắn dấu hướng trục), từ bất đẳng thức tam giác thu được chặn cho sai số định vị 2D trung bình trong khoảng **`[1,79; 5,79] cm`** (`|e_SLAM − e_GT| ≤ ‖p_SLAM − p_GT‖₂ ≤ e_SLAM + e_GT`). Tương quan tuyến tính giữa hai độ lớn sai số là **`Pearson r = +0,141 (p = 0,55)`** (`+0,231` trên `n = 19` điểm tự động) — không có ý nghĩa thống kê, chứng minh **sai số tự báo của SLAM không dự báo được sai số vật lý từng điểm** và khẳng định sự cần thiết của phép đo ground truth độc lập (cùng hiệu ứng thu hẹp dải trong ngưỡng dừng `6 cm` và nhiễu đọc thước `±5 mm`).
+3. **Ảnh hưởng thực tế của tải trọng `1,3 kg`:** Sai số vật lý thay đổi từ `3,09 cm` (`0 kg`) sang `3,23 cm` (`1,3 kg`, chênh `+1,4 mm`, kiểm định Wilcoxon ghép cặp **`p = 0,73`** — không phát hiện khác biệt có ý nghĩa thống kê ở cỡ mẫu `n = 10` mỗi nhóm), với `10/10` lượt có tải đều đạt `≤ 6 cm` (`Max = 5,66 cm`).
+4. **Cải thiện tổng thể cấu hình Trước vs. Sau:** Hiệu chỉnh đồng thời góc gắn LiDAR `-1,7°`, `lookahead_dist = 0,24 m` và bộ tọa độ 5 trạm giúp giảm sai số dừng vật lý từ `6,76 cm → 3,16 cm` (`−53,3%`, Welch `p = 0,0012`) và triệt tiêu lỗi `Goal failed` tại `DE_DO_2` (`2/4 → 0/4`). Để tách riêng đóng góp của từng biến, cần thực hiện ablation đơn biến (giữ cố định target) ở nghiên cứu mở rộng.
 5. **Giới hạn công khai trung thực:**
    - Do tọa độ mục tiêu `Target_X/Y` của 5 trạm được đo lại trên chính hệ mốc băng keo sau khi hiệu chuẩn LiDAR `-1,7°`, bộ số liệu này đánh giá **độ chính xác lặp lại vòng kín vật lý (*closed-loop physical repeatability*)** trong một phiên định vị liên tiếp (`n = 20`), chưa phải kiểm thử đa phiên tắt/mở máy dài ngày.
-   - Độ bất định đọc thước thực tế là **`±5 mm`** (không phải `±1–2 mm` danh nghĩa của vạch chia thước) do phần lớn số đo được làm tròn theo `cm`.
-   - `1/20` điểm (`DE_DO_2`, tải `1,3 kg`, vòng 1) được chụp SLAM bằng nút `MANUAL_CAPTURE` (`e_GT = 0,00 cm` trong ngưỡng `±5 mm`). Kiểm tra độ nhạy khi loại riêng điểm này (`n = 19` điểm tự động hoàn toàn): **`GT Mean = 3,32 ± 1,89 cm`**, **`18/19 (94,7%) ≤ 6 cm`**, `Bias = -0,74 cm`, `MAE = 1,70 cm`.
+   - Độ bất định đọc thước thực tế là **`±5 mm`** (78% số đọc theo trục làm tròn đến `1 cm`); mô phỏng nhiễu đọc `±0,5 cm` cho thấy tỉ lệ `≤ 6 cm` là `19/20` với xác suất ~75% và `≤ 18/20` với ~25%.
+   - `1/20` điểm (`DE_DO_2`, tải `1,3 kg`, vòng 1) được chụp SLAM bằng nút `MANUAL_CAPTURE` (`e_GT = 0,00 cm` trong ngưỡng `±5 mm`). Kiểm tra độ nhạy khi loại riêng điểm này (`n = 19` điểm tự động hoàn toàn): **`GT Mean = 3,32 ± 1,89 cm`**, **`18/19 (94,7%) ≤ 6 cm`**, `Diff = -0,74 cm`, `MAE = 1,70 cm`.

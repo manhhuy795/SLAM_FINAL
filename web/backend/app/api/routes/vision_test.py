@@ -12,8 +12,14 @@ from typing import Any, Dict, List
 from pathlib import Path
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
-from app.services.yolo_v4_service import get_yolo_v4_service
-from app.services.hybrid_vision_service import get_hybrid_vision_service
+def get_yolo_v4_service():
+    from app.services.yolo_v4_service import get_yolo_v4_service as _get
+    return _get()
+
+
+def get_hybrid_vision_service():
+    from app.services.hybrid_vision_service import get_hybrid_vision_service as _get
+    return _get()
 
 router = APIRouter(prefix="/vision", tags=["vision-testing"])
 

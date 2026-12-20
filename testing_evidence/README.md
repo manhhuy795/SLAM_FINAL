@@ -2,6 +2,8 @@
 
 Thư mục này lưu giữ toàn bộ **mã nguồn công cụ đo đạc, chạy vòng lặp benchmark và kịch bản kiểm thử trên giao diện Web** đã được xây dựng và sử dụng trực tiếp trong quá trình thực nghiệm khóa luận, sau đó **tách khỏi giao diện vận hành chính thức** để trang Web WRMS giữ đúng vai trò một hệ thống **WMS (Warehouse Management System)** thực thụ.
 
+> **Lưu ý về tính tái lập:** 4 thành phần giao diện `.jsx` trong `web_tools/` là **bản lưu trữ mã nguồn (archived snapshots)** được tách nguyên trạng khỏi `web/src/` nên các đường dẫn `import` tương đối tới `web/src/` không còn tự biên dịch độc lập. Để chạy lại đúng giao diện kiểm thử cũ trên trình duyệt, checkout commit [`b68da09`](https://github.com/manhhuy795/SLAM_FINAL/tree/b68da09) (`finalv1.1`). Riêng 3 mô-đun tính toán & kiểm định JavaScript thuần (`groundTruthMath.js`, `arrivalMeasurement.js`, `fleetTestScenarios.js`) vẫn **chạy độc lập 100% (`19/19 passed`)** bằng lệnh `node --test` bên dưới.
+
 ---
 
 ## 1. Công cụ Web UI đã tách ra lưu trữ trong `testing_evidence/web_tools/`
