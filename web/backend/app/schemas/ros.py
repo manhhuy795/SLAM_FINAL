@@ -6,6 +6,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
+MAX_ROS_MAP_DIM = 4096
+MAX_ROS_MAP_CELLS = 4_000_000
+
+
 class RosMapOrigin(BaseModel):
     x: float = 0.0
     y: float = 0.0
@@ -13,18 +17,22 @@ class RosMapOrigin(BaseModel):
 
 
 class RosMapPayload(BaseModel):
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
+    width: int = Field(gt=0, le=MAX_ROS_MAP_DIM)
+    height: int = Field(gt=0, le=MAX_ROS_MAP_DIM)
     resolution: float = Field(gt=0)
     origin: RosMapOrigin
     frame_id: str = "map"
     timestamp: float = Field(default_factory=time)
     map_hash: str
-    data: list[int]
+    data: list[int] = Field(max_length=MAX_ROS_MAP_CELLS)
 
     @model_validator(mode="after")
     def validate_data_size(self):
         expected = self.width * self.height
+        if expected > MAX_ROS_MAP_CELLS:
+            raise ValueError(
+                f"OccupancyGrid exceeds maximum {MAX_ROS_MAP_CELLS} cells"
+            )
         if len(self.data) != expected:
             raise ValueError(
                 f"OccupancyGrid data must contain {expected} cells"

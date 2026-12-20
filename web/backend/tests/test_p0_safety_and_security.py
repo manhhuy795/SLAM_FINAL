@@ -687,6 +687,39 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
             with agv_runtime._lock:
                 agv_runtime._robots.clear()
 
+    # --- F12 Regression: RosMapPayload enforces dimension and cell count limits ---
+    def test_ros_map_payload_enforces_dimension_and_cell_limits(self):
+        from app.schemas.ros import RosMapOrigin, RosMapPayload
+
+        ok = RosMapPayload(
+            width=2,
+            height=2,
+            resolution=0.03,
+            origin=RosMapOrigin(),
+            map_hash="abc",
+            data=[0, 100, -1, 0],
+        )
+        self.assertEqual(len(ok.data), 4)
+
+        with self.assertRaises(ValidationError):
+            RosMapPayload(
+                width=5000,
+                height=1,
+                resolution=0.03,
+                origin=RosMapOrigin(),
+                map_hash="abc",
+                data=[0],
+            )
+        with self.assertRaises(ValidationError):
+            RosMapPayload(
+                width=2500,
+                height=2500,
+                resolution=0.03,
+                origin=RosMapOrigin(),
+                map_hash="abc",
+                data=[],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
