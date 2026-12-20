@@ -457,7 +457,7 @@ export default function Robots({
           )}
 
           {tab === 'navigation' && (
-            <RobotNavigation robot={robot} task={activeTask} live={amrLive} onOpenNavigation={onNavigate ? () => onNavigate('navigation') : null} />
+            <RobotNavigation robot={robot} task={activeTask} live={amrLive} onOpenFleet={onNavigate ? () => onNavigate('fleet') : null} />
           )}
 
           {tab === 'sensors' && <AmrTelemetryPanel robotId={robot.id} />}

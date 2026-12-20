@@ -31,41 +31,41 @@ const WAREHOUSE_ROUTES = [
   {
     id: "TO_CENTER",
     label: "HOME → CENTER (+)",
-    badge: "(0.80, 0.06)",
+    badge: "(0.91, -0.09)",
     waypoints: [
-      { label: "CENTER (+)", x: 0.80, y: 0.06, yaw: 0.0 },
+      { label: "CENTER (+)", x: 0.91, y: -0.09, yaw: 0.0 },
     ],
   },
   {
     id: "TO_DE_DO_1",
     label: "→ DE_DO_1 (Kệ Trên · ELECTRONIC)",
-    badge: "(1.74, -0.28)",
+    badge: "(1.78, -0.12)",
     waypoints: [
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: 0.0 },
     ],
   },
   {
     id: "TO_DE_DO_2",
     label: "→ DE_DO_2 (Kệ Trái · MECHANICAL)",
-    badge: "(1.06, 0.66)",
+    badge: "(0.99, 0.69)",
     waypoints: [
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 1.57 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: 1.57 },
     ],
   },
   {
     id: "TO_DE_DO_3",
     label: "→ DE_DO_3 (Kệ Phải · TOOL)",
-    badge: "(0.82, -0.82)",
+    badge: "(0.87, -0.87)",
     waypoints: [
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: -1.57 },
     ],
   },
   {
     id: "TO_HOME",
     label: "Về HOME",
-    badge: "(0.00, 0.00)",
+    badge: "(0.06, -0.04)",
     waypoints: [
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 3.14 },
     ],
   },
   {
@@ -74,10 +74,10 @@ const WAREHOUSE_ROUTES = [
     badge: "Đủ vòng",
     isLoop: true,
     waypoints: [
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 0.0 },
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: -1.57 },
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
   {
@@ -86,10 +86,10 @@ const WAREHOUSE_ROUTES = [
     badge: "Ngược chiều",
     isLoop: true,
     waypoints: [
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 0.0 },
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 1.57 },
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: 1.57 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
   {
@@ -98,13 +98,13 @@ const WAREHOUSE_ROUTES = [
     badge: "Stress CENTER",
     isLoop: true,
     waypoints: [
-      { label: "CENTER", x: 0.80, y: 0.06, yaw: 0.0 },
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
-      { label: "CENTER", x: 0.80, y: 0.06, yaw: 1.57 },
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
-      { label: "CENTER", x: 0.80, y: 0.06, yaw: -1.57 },
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "CENTER", x: 0.91, y: -0.09, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: 3.14 },
+      { label: "CENTER", x: 0.91, y: -0.09, yaw: 1.57 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: -1.57 },
+      { label: "CENTER", x: 0.91, y: -0.09, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
   {
@@ -113,10 +113,10 @@ const WAREHOUSE_ROUTES = [
     badge: "Xoay 180°",
     isLoop: true,
     waypoints: [
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 1.57 },
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: 1.57 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
   {
@@ -125,8 +125,8 @@ const WAREHOUSE_ROUTES = [
     badge: "Trục dài",
     isLoop: true,
     waypoints: [
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
   {
@@ -135,11 +135,11 @@ const WAREHOUSE_ROUTES = [
     badge: "Cua chéo",
     isLoop: true,
     waypoints: [
-      { label: "CENTER", x: 0.80, y: 0.06, yaw: 1.57 },
-      { label: "DE_DO_2", x: 1.06, y: 0.66, yaw: -1.57 },
-      { label: "DE_DO_3", x: 0.82, y: -0.82, yaw: 0.5 },
-      { label: "DE_DO_1", x: 1.74, y: -0.28, yaw: 3.14 },
-      { label: "HOME", x: 0.0, y: 0.0, yaw: 0.0 },
+      { label: "CENTER", x: 0.91, y: -0.09, yaw: 1.57 },
+      { label: "DE_DO_2", x: 0.99, y: 0.69, yaw: -1.57 },
+      { label: "DE_DO_3", x: 0.87, y: -0.87, yaw: 0.5 },
+      { label: "DE_DO_1", x: 1.78, y: -0.12, yaw: 3.14 },
+      { label: "HOME", x: 0.06, y: -0.04, yaw: 0.0 },
     ],
   },
 ];

@@ -32,6 +32,7 @@ jobs:
             tests/test_fleet_coordinator.py \
             tests/test_fleet_test_runner.py \
             tests/test_p0_safety_and_security.py \
+            tests/test_shared_lidar_map.py \
             tests/test_agv_iot_integration.py \
             tests/test_phone_camera_agv.py \
             tests/test_warehouse_ops.py \
@@ -55,9 +56,13 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: Run frontend unit tests
+      - name: Run frontend WMS unit tests
         working-directory: web
         run: node --test $(find src -name '*.test.js')
+
+      - name: Run archived testing_evidence unit tests
+        working-directory: testing_evidence
+        run: node --test $(find web_tools -name '*.test.js')
 
       - name: Build frontend production bundle
         working-directory: web

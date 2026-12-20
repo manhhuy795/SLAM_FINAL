@@ -404,8 +404,8 @@ class TestCvSecurityAndUnloadGate(unittest.TestCase):
         home_nav = navigation_state.get_status()
         self.assertEqual(home_nav["state"], "SENDING")
         self.assertEqual(home_nav["goal"]["location"]["code"], "HOME")
-        self.assertAlmostEqual(home_nav["goal"]["x"], 0.0, places=2)
-        self.assertAlmostEqual(home_nav["goal"]["y"], 0.0, places=2)
+        self.assertAlmostEqual(home_nav["goal"]["x"], 0.06, places=2)
+        self.assertAlmostEqual(home_nav["goal"]["y"], -0.04, places=2)
 
     def test_concurrent_two_sessions_cannot_complete_and_increment_stock_twice(self):
         task_id = self._dispatch_and_arrive_at_rack("cylinder")

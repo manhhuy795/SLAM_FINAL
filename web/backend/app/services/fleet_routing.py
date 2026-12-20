@@ -295,6 +295,8 @@ def leg_conflicts(a: Point, b: Point, corridor: Sequence[Point], exit_ok: bool =
             continue
         if d < LANE_CLEAR_M:
             return True
+    if exiting and dist_to_corridor(b, corridor) < LANE_CLEAR_M:
+        return True
     return False
 
 
@@ -378,8 +380,8 @@ def plan_amr_route(
         if hp is not None and math.hypot(hp[0] - base[0], hp[1] - base[1]) > 0.05:
             candidates.append((path + [(HOLD_CODE, hp)], hp))
         for legs, at in candidates:
-            if code == "__START__" and not legs and dist_to_corridor(start, corridor) < LANE_CLEAR_M:
-                continue  # never wait inside LINE-01's way
+            if dist_to_corridor(at, corridor) < LANE_CLEAR_M:
+                continue  # never wait inside LINE-01's clearance band (including VIA_CENTER)
             rest = math.hypot(goal_xy[0] - at[0], goal_xy[1] - at[1])
             score = (cost[code] + math.hypot(at[0] - base[0], at[1] - base[1]) + rest, rest)
             if best is None or score < best[:2]:

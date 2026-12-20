@@ -23,6 +23,7 @@ import { agvToSharedMap } from '../robots/agv/agvAlignment';
 import SavedMapControls from './SavedMapControls';
 import MapEditor from './MapEditor';
 import SavedMapNavigation from '../robots/amr/SavedMapNavigation';
+import RealMapCard from '../robots/amr/RealMapCard';
 import { mapView } from './savedMap';
 import { getVisibleSlamStatus, imuAlert, receiveRosStatus } from '../robots/amr/rosStatus';
 import FallbackWarehouseMap from './layers/FallbackWarehouseMap';
@@ -315,7 +316,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
   const showRestrictedLegend = !fallbackBounds || !fallbackBounds.isCompactArena;
   const mapTitle = mapMode === 'saved' ? 'Bản đồ đã lưu' : slamMap
     ? 'Bản đồ SLAM trực tiếp'
-    : 'Sơ đồ kho thử nghiệm';
+    : 'Sơ đồ kho hàng';
 
 
   return (
@@ -347,7 +348,7 @@ export default function WarehouseMap({ referencePath = null } = {}) {
             </>
           )}
           <button type="button" className="toggle-button" aria-pressed={showAdvancedMapTools} onClick={() => setShowAdvancedMapTools((v) => !v)}>
-            Tải lên / mô phỏng
+            Quản lý bản đồ
           </button>
           {mapMode === 'live' && view.map && (
             <button
@@ -430,7 +431,12 @@ export default function WarehouseMap({ referencePath = null } = {}) {
         )}
       </div>
       {showAdvancedMapTools && (
-        <SavedMapControls onBusyChange={setMapSourceBusy} locked={editingMap} mode={mapMode} onModeChange={setMapMode} map={savedMap} onMapChange={setSavedMap} />
+        <>
+          {mapMode === 'live' && realMaps.supported && (
+            <RealMapCard realMaps={realMaps} disabled={editingMap || mapSourceBusy} />
+          )}
+          <SavedMapControls onBusyChange={setMapSourceBusy} locked={editingMap} mode={mapMode} onModeChange={setMapMode} map={savedMap} onMapChange={setSavedMap} />
+        </>
       )}
       {showAdvancedMapTools && mapMode === "saved" && view.map && <SavedMapNavigation key={"nav-"+view.map.id} map={view.map} navigation={navigationStatus} onSession={setMapSession} disabled={editingMap || mapSourceBusy} />}
     </section>

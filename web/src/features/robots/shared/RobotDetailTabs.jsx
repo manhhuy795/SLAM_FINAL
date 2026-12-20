@@ -21,7 +21,7 @@ import {
 } from './robotFormatters';
 
 
-export function RobotNavigation({ robot, task, live, onOpenNavigation = null }) {
+export function RobotNavigation({ robot, task, live, onOpenFleet = null }) {
   const target = getCurrentTarget(task);
   const diag = live?.telemetry?.diagnostics_state === 'ONLINE' ? live.telemetry.diagnostics : null;
   const rosState = live?.rosState;
@@ -80,11 +80,11 @@ export function RobotNavigation({ robot, task, live, onOpenNavigation = null }) 
         </div>
       </section>
 
-      {robot.robot_type === 'AMR' && onOpenNavigation && (
+      {robot.robot_type === 'AMR' && onOpenFleet && (
         <div className="robot-nav-handoff">
-          <p>Gửi robot tới trạm, chạy bài kiểm thử Nav2 và xem báo cáo sai số ở trang riêng.</p>
-          <button type="button" className="primary-button" onClick={onOpenNavigation}>
-            Mở Điều hướng & kiểm thử
+          <p>Điều phối chuyến giao nhận hàng, chọn kệ và theo dõi chống va chạm 2 robot theo thời gian thực.</p>
+          <button type="button" className="primary-button" onClick={onOpenFleet}>
+            Mở Điều phối 2 Robot
           </button>
         </div>
       )}

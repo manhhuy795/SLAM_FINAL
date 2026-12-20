@@ -7,9 +7,9 @@ import PageHeader from "../../shared/ui/PageHeader";
 const BASE_CLASSES = ["cylinder", "rectangular_box", "triangular_prism"];
 const LOW_CONFIDENCE = 85;
 const CLASS_TO_RACK = {
-  cylinder: { code: "DE_DO_1", viName: "Hình trụ", label: "Kệ 1 — Hàng Điện tử (1.74, -0.28)" },
-  rectangular_box: { code: "DE_DO_2", viName: "Hộp chữ nhật", label: "Kệ 2 — Hàng Cơ khí (1.06, 0.66)" },
-  triangular_prism: { code: "DE_DO_3", viName: "Lăng trụ tam giác", label: "Kệ 3 — Dụng cụ (0.82, -0.82)" },
+  cylinder: { code: "DE_DO_1", viName: "Hình trụ", label: "Kệ 1 — Hàng Điện tử (1.78, -0.12)" },
+  rectangular_box: { code: "DE_DO_2", viName: "Hộp chữ nhật", label: "Kệ 2 — Hàng Cơ khí (0.99, 0.69)" },
+  triangular_prism: { code: "DE_DO_3", viName: "Lăng trụ tam giác", label: "Kệ 3 — Dụng cụ (0.87, -0.87)" },
 };
 
 function formatClassVi(name) {

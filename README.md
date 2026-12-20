@@ -22,7 +22,7 @@ Hệ thống quản trị và điều phối kho thông minh (**Warehouse Robot 
 flowchart TB
     subgraph UI["Giao diện Web WRMS (React 19 + Vite :5173)"]
         DASH["Bản đồ & Điều hướng trực quan"]
-        FLEET_UI["Điều phối 2 Robot & Bộ test 6 kịch bản"]
+        FLEET_UI["Điều phối 2 Robot & Bản đồ vật cản LiDAR tự động"]
         CAM_UI["Camera AI & Ảnh bằng chứng PICKUP / DELIVERY"]
     end
 
@@ -73,7 +73,7 @@ Thông số đo trực tiếp từ mô hình CAD ([`docs/cad_renders/measurement
 | :---: | :---: | :---: |
 | ![Tầng 1](docs/cad_renders/10_layer1_iso.png) | ![Tầng 2](docs/cad_renders/11_layer2_iso.png) | ![Tầng 3](docs/cad_renders/12_layer3_iso.png) |
 
-> *Ghi chú đối chiếu footprint Nav2:* `pi_bringup/nav2_real.yaml` hiện dùng footprint danh nghĩa `Y ∈ [-0.128, +0.135] m` (rộng `263 mm`, chênh `14 mm` so với `277 mm` bánh ngoài theo CAD; Nav2 mặc định cộng `footprint_padding = 0.01 m` mỗi cạnh). Cần đo lại tâm `base_link` thực tế trên xe trước khi cập nhật footprint trên phần cứng.
+> *Đối chiếu footprint thực tế (đã đo kiểm cơ khí ngày 20/12):* Bề rộng phủ bì đo thật trên xe `AMR-01` là **`265 mm`** (`±132,5 mm` đối xứng quanh tâm `base_link`), khớp với `pi_bringup/nav2_real.yaml` (`263 mm`, lệch chỉ `2 mm`; cộng `footprint_padding = 0,01 m` mỗi cạnh của Nav2 thành `283 mm > 265 mm`). Giá trị `277 mm` trên mô hình SolidWorks dư `~12 mm` ở khoảng hở lắp trục bánh xe so với xe thực tế.
 
 ---
 
@@ -85,8 +85,9 @@ Thông số đo trực tiếp từ mô hình CAD ([`docs/cad_renders/measurement
 2. **Điều phối song song & Chống va chạm 4 lớp (`fleet_coordinator.py`, `fleet_routing.py`):**
    - **Lớp 1 — Station Lock:** Khóa trạm đích hai chiều, xếp hàng tự động cho `AMR-01` khi `LINE-01` giữ trạm đích.
    - **Lớp 2 — CENTER Mutex:** Ngăn cắt mặt tại ngã tư trung tâm (`R = 0,35 m`) và phá vòng chờ deadlock.
-   - **Lớp 3 — Dynamic Proximity Guard & Dijkstra Pocket Routing:** `AMR-01` tính tuyến vòng qua 4 góc trống (`POCKETS`) + tâm (`VIA_CENTER`) giữ hành lang `LANE_CLEAR_M = 0,45 m`; tự phanh `LINE-01` ở `≤ 0,72 m` (làn trước) / `≤ 0,40 m` (kể cả mẫu telemetry đầu tiên khi chưa đủ lịch sử vận tốc tiếp cận) / `≤ 0,36 m` (khẩn cấp); chặn tự chạy lại nếu LiDAR báo `OFFLINE`/`STALE` hoặc đọc giá trị lỗi; bảo vệ lệnh `STOP` chưa được ACK khỏi bị lệnh thường ghi đè.
+   - **Lớp 3 — Dynamic Proximity Guard, Hiệu chuẩn liên hệ tọa độ & Dijkstra Pocket Routing:** Ma trận biến đổi affine 5 điểm bình phương tối thiểu đồng bộ hệ tọa độ `AMR-01 ↔ LINE-01` với phần dư **`0,62–1,15 cm`** (giảm từ `4,79–14,78 cm` trước hiệu chuẩn); `AMR-01` tính tuyến vòng qua 4 góc trống (`POCKETS`) + tâm (`VIA_CENTER`, có kiểm tra khoảng hở điểm cuối hành lang tránh kẹt deadlock) giữ khoảng cách hành lang `LANE_CLEAR_M = 0,45 m`; tự phanh `LINE-01` ở `≤ 0,72 m` (làn trước) / `≤ 0,40 m` (kể cả mẫu telemetry đầu tiên khi chưa đủ lịch sử vận tốc tiếp cận) / `≤ 0,36 m` (khẩn cấp); chặn tự chạy lại nếu LiDAR báo `OFFLINE`/`STALE` hoặc đọc giá trị lỗi; bảo vệ lệnh `STOP` chưa được ACK khỏi bị lệnh thường ghi đè.
    - **Lớp 4 — E-STOP & Cancel an toàn:** `NavigationState.create_cancel()` có tính idempotent mặc định (không tự xóa lệnh `CANCEL` chưa được bridge nhận khi gọi trùng); nút **E-STOP toàn đội** trên UI tách luồng khỏi `busyKey` nên luôn bấm được ngay lập tức; `engage_fleet_estop()` tách rõ trạng thái `QUEUED` → `ACKED_WAITING_STOP` → `CONFIRMED_STOPPED`.
+   - **Chia sẻ bản đồ vật cản cố định LiDAR (`shared_lidar_map.py`, `AMR-01 → LINE-01`):** Chiếu trực tiếp điểm quét LiDAR của `AMR-01` (`/api/ros/scan-points`, đã loại tường sa bàn và thân 2 robot, lọc bền vững ≥ 3 khung liên tiếp) lên đồ thị 8 cạnh của `LINE-01` (`WAREHOUSE_ROUNDED_1455_1625`). Khi một cạnh/ngã tư bị vật cản cố định chắn (ví dụ thùng hàng tại `CENTER`), bộ định tuyến Dijkstra tự động tính đường vòng viền ngoài (`HOME → DE_DO_2 → DE_DO_1`) và tự nối chặng `GO_TO` mà không cần sửa firmware AGV.
 3. **Thị giác máy tính lai (Hybrid CV) & Lưu bằng chứng:**
    - **Pipeline vận hành (`cv_recognition.py` → `cv_recognizer/`):** YOLO11n (`yolo11n_v5b_best.pt`) + MobileNetV3-Small (`best.pth`) + OpenCV Geometry + FastSAM open-set/OOD.
    - **Pipeline đánh giá đóng băng (`cv_package/`):** Chứa cùng trọng số SHA256 (`yolo11n_v5b_best.pt`, `best.pth`) và báo cáo 27 ảnh chuẩn hóa Station A. *(Thư mục `cv_inference/` là mã nguồn nghiên cứu/thử nghiệm trước đó, giữ lại cùng bộ unit test.)*
@@ -110,24 +111,38 @@ Chi tiết từ 156 bản ghi CSV trong `logs/benchmarks/nav_20261213_*` và [`d
 | Trung vị (Median) / RMSE / P95 / Max | 2,94 / 3,47 / 5,54 / 6,04 cm | 3,06 / 3,32 / 5,63 / 6,75 cm |
 | Số chặng đạt ≤ 6 cm | 77 / 78 (98,7%) | 76 / 78 (97,4%) |
 | Thời gian TB mỗi chặng / Tổng số recovery | 11,87 s / 6 (2 chặng) | 12,79 s / 2 (1 chặng) |
-| Phép đo đối chứng Ground Truth (`GT_X`, `GT_Y`) | 0 / 78 *(chưa đo)* | 0 / 78 *(chưa đo)* |
+| Phép đo đối chứng Ground Truth (`GT_X`, `GT_Y`) | 0 / 78 *(đo bổ sung 20/12)* | 0 / 78 *(đo bổ sung 20/12)* |
 
-> **Giới hạn phương pháp luận bắt buộc nêu rõ:**
-> 1. Sai số trên là độ lệch theo hệ tọa độ **SLAM tự ước lượng**, không phải sai số vật lý tuyệt đối; công cụ đo đối chứng ArUco nằm tại [`tools/ground_truth_aruco.py`](tools/ground_truth_aruco.py) và biểu mẫu trống đo 20 điểm dừng tại [`docs/ground_truth/physical_gt_template.csv`](docs/ground_truth/physical_gt_template.csv).
+> **Giới hạn phương pháp luận của bộ 156 chặng ngày 13/12:**
+> 1. Sai số trên là độ lệch theo hệ tọa độ **SLAM tự ước lượng** (đã được bổ sung đối chứng vật lý độc lập `20 điểm` ngày 20/12 ở mục **1b** ngay bên dưới; công cụ đo ArUco nằm tại [`tools/ground_truth_aruco.py`](tools/ground_truth_aruco.py)).
 > 2. Đây là **2 lượt hoàn chỉnh tốt nhất ngày 13/12** (trong cùng ngày có 5 lượt thất bại do lệch gá LiDAR và góc đặt `HOME` ngoài ±3°), nên không đồng nhất với độ tin cậy vận hành tổng thể 100%.
 > 3. Hai lượt dùng góc bù LiDAR khác nhau (`3,5°` vs `11,2°`, lệch `7,7°`) và chênh lệch sai số chỉ `1,36 mm`, nên **không kết luận** tải 1,3 kg làm robot chính xác hơn — chỉ ghi nhận robot vẫn hoàn thành 78 chặng với thời gian tăng `7,7%`.
+
+#### 1b. Đo đối chứng Ground Truth vật lý độc lập bằng thước thép (20/12/2026)
+Đo độc lập trên **20 điểm dừng** (`5 trạm × 2 điều kiện tải × 2 vòng lặp`, thước thép vạch `1 mm`, độ bất định đọc thực tế **`±5 mm`** do đa số số đọc làm tròn theo `cm`, đo từ tâm dấu `+` băng keo đến tâm trục 2 bánh `base_link`), khóa song song `arrival.settled.pose` từ Nav2 (`20/20` cặp đối chiếu đầy đủ). Chi tiết dữ liệu gốc tại [`docs/ground_truth/physical_gt_20261220.csv`](docs/ground_truth/physical_gt_20261220.csv) và phân tích đầy đủ (gồm so sánh Trước/Sau hiệu chuẩn LiDAR `-1,7°`) tại [`docs/ground_truth/physical_gt_20261220_report.md`](docs/ground_truth/physical_gt_20261220_report.md):
+
+| Điều kiện (`n = 20`) | `GT Mean ± SD` (cm) | `GT Median / RMSE / P95 / Max` (cm) | `GT ≤ 6 cm` | `SLAM Mean ± SD` (cm) | `Bias (SLAM−GT)` / `MAE` (cm) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Không tải (`0 kg`, `n=10`)** | **3,09 ± 1,99** | 2,86 / 3,62 / 6,71 / 6,71 | 9/10 (90%) | 2,47 ± 0,83 | `-0,62 / 1,61` |
+| **Có tải (`1,3 kg`, `n=10`)** | **3,23 ± 2,08** | 3,74 / 3,78 / 5,66 / 5,66 | 10/10 (100%) | 2,80 ± 1,23 | `-0,43 / 1,97` |
+| **Tổng hợp (`All`, `n=20`)** | **3,16 ± 1,98** | **3,18 / 3,70 / 5,66 / 6,71** | **19/20 (95%)** | **2,63 ± 1,04** | **`-0,53 / 1,79`** |
+
+- **Đối chứng Trước/Sau hiệu chuẩn LiDAR (`tools/calibrate_lidar_mount.py`, `158` hiệu chỉnh SLAM):** hiệu chuẩn `LIDAR_FIX_YAW_DEG` từ `+11,2° → -1,7°` và trả `lookahead_dist` về `0,24 m` đã hạ độ nhảy `map→odom` từ **`6,30 cm → 0,52 cm` (12×)** và giảm sai số dừng vật lý `GT Mean` từ **`6,76 cm → 3,16 cm` (-53,3%)** (bản baseline trước hiệu chuẩn lưu nguyên vẹn tại [`docs/ground_truth/physical_gt_20261220_pre_calibration.csv`](docs/ground_truth/physical_gt_20261220_pre_calibration.csv)).
+- **Giới hạn nêu rõ:** Đây là phép đánh giá độ chính xác lặp lại vòng kín (*closed-loop repeatability*) trên `n = 20` điểm trong một phiên định vị sau hiệu chuẩn mốc băng keo, độ bất định đọc thực tế `±5 mm`, chặn sai số định vị 2D có dấu `‖p_SLAM − p_GT‖₂ ∈ [1,79; 5,79] cm`; `1/20` điểm chụp SLAM thủ công (`MANUAL_CAPTURE` ở `DE_DO_2`, nếu tách riêng thì `19/20` điểm tự động có `GT Mean = 3,32 ± 1,89 cm`, `18/19 = 94,7% ≤ 6 cm`).
 
 ![Phân bố tích lũy sai số dừng AMR-01](docs/thesis_motion_20261213/fig1_ecdf_sai_so.png)
 
 ### 2. Điều phối & Chống va chạm 2 Robot (Tách rõ Thực nghiệm thật vs. Mô phỏng)
 
-- **Thực nghiệm trên robot thật (`warehouse_arena`, 15/12 – 18/12/2026):**
-  - **Lượt hoàn chỉnh sau tinh chỉnh cuối (`2026-12-17 21:38:40`, `collision_suite`):** Đạt **5/5 kịch bản** (`Bài 1 → 2 → 3 → 5 → 6`) trong `192,3 s`, khoảng cách tâm–tâm nhỏ nhất từng bài `0,43 / 0,49 / 0,51 / 0,56 / 0,70 m`, `0` lần phanh khẩn AGV (vì tuyến vòng giữ khoảng cách `≥ 0,43 m`, nên riêng lượt này chưa kích hoạt đo động học phanh khẩn).
-  - **Tổng hợp toàn bộ 25 lượt chạy phát triển cục bộ (không ẩn lượt lỗi):** `2 PASSED`, `21 FAILED`, `2 ABORTED` xuyên suốt quá trình tinh chỉnh thuật toán (`station_lock`, `center_mutex`, `proximity_yield`, `bent_swap_90`, `full_rotation_2robot`), ghi nhận **55 mẫu phanh khẩn vật lý của `LINE-01`**: độ trễ dừng TB `338 ms` (P95 `407 ms`, max `2203 ms`), quãng trượt phanh TB `0,052 m` (P95 `0,128 m`, max `0,244 m`). *(Các bản ghi JSON cục bộ được loại khỏi Git qua `.gitignore`; dùng `py -3.11 scripts/summarize_fleet_reports.py` để tổng hợp lại.)*
+- **Thực nghiệm trên robot thật (`warehouse_arena`, 15/12 – 20/12/2026):**
+  - **Lượt hoàn chỉnh trên bản cuối sau đồng bộ tọa độ affine (`2026-12-20 21:39:41`, `collision_suite`):** Đạt **5/5 kịch bản** (`station_lock`, `center_mutex`, `proximity_yield`, `bent_swap_90`, `center_block_reverse`) trong `221,8 s`, khoảng cách tâm–tâm nhỏ nhất từng bài `0,41 / 0,69 / 0,51 / 0,53 / 0,52 m`, **`0` va chạm**, `0` phanh khẩn AGV. *(Lượt lặp lại thứ hai lúc `21:47:13`: Bài 1 `0,62 m` và Bài 2 `0,79 m` PASS, Bài 3 dừng an toàn do sụt gói USB LD14 trễ `1,53–2,68 s`, `0` va chạm.)*
+  - **Lượt hoàn chỉnh giai đoạn trước (`2026-12-17 21:38:40`, `collision_suite`):** Đạt **5/5 kịch bản** trong `192,3 s`, khoảng cách tâm–tâm nhỏ nhất từng bài `0,43 / 0,49 / 0,51 / 0,56 / 0,70 m`.
+  - **Thực nghiệm chia sẻ bản đồ vật cản cố định LiDAR (`AMR-01 → LINE-01`, `2026-12-20 21:25–21:37`):** Đặt thùng vật cản thực tế tại `CENTER` → `AMR-01` chiếu LiDAR khóa đúng 4 cạnh chữ `+` (`8–14` tia/cạnh, `0` báo giả trên 4 cạnh viền ngoài) → `LINE-01` tự vòng viền ngoài (`DE_DO_1 → DE_DO_3`, `off_line = False`, `in_center = False`, `peer_dist = 0,81 m`) → khi gỡ vật cản, hệ thống tự xóa `8/8` cạnh và `LINE-01` chạy thẳng vào `CENTER`.
+  - **Tổng hợp toàn bộ lượt chạy phát triển cục bộ (không ẩn lượt lỗi):** Giai đoạn `15/12–18/12` (`25` lượt: `2 PASSED`, `21 FAILED`, `2 ABORTED` xuyên suốt quá trình tinh chỉnh) ghi nhận **55 mẫu phanh khẩn vật lý của `LINE-01`**: độ trễ dừng TB `338 ms` (P95 `407 ms`, max `2203 ms`), quãng trượt phanh TB `0,052 m` (P95 `0,128 m`, max `0,244 m`). *(Các bản ghi JSON cục bộ được loại khỏi Git qua `.gitignore`; dùng `py -3.11 scripts/summarize_fleet_reports.py` để tổng hợp lại.)*
 - **Mô phỏng phản biện phần mềm (tái lập được 100% từ repo này):**
   Chạy `py -3.11 scripts/simulate_fleet_adversarial.py` trực tiếp trên `FleetCoordinator` + `fleet_routing` + `NavigationState` thật (3 dải tốc độ `0,12 / 0,28 / 0,35 m/s`, quán tính trượt phanh `0,14–0,18 m`, trễ hủy bridge `0,3–1,0 s`, trễ khởi động Nav2 `0,8 s`, nhiễu pose `±1 cm`):
-  - **Ma trận AGV di chuyển (960 kịch bản):** `780` hoàn thành, `180` chặn đúng trùng trạm đích, **`0` deadlock**, **`0` ca `< 0,36 m`**, `min_dist = 0,431 m`, `max_agv_wait = 4,95 s`.
-  - **Ma trận né AGV đỗ yên (60 kịch bản — toàn bộ tổ hợp 3 trạm phân biệt):** `60/60` hoàn thành, **`0` deadlock**, **`0` ca `< 0,36 m`**, `min_dist = 0,492 m`.
+  - **Ma trận AGV di chuyển (960 kịch bản):** `780` hoàn thành, `180` chặn đúng trùng trạm đích, **`0` deadlock**, **`0` ca `< 0,36 m`**, `min_dist = 0,445 m`, `max_agv_wait = 4,95 s`.
+  - **Ma trận né AGV đỗ yên (60 kịch bản — toàn bộ tổ hợp 3 trạm phân biệt):** `60/60` hoàn thành, **`0` deadlock**, **`0` ca `< 0,36 m`**, `min_dist = 0,539 m`.
   - *Lưu ý:* Đây là kiểm chứng logic điều phối trong mô phỏng động học đơn giản hóa, **không thay thế** cho kiểm chứng lặp nhiều phiên trên robot thật.
 
 ### 3. Phân loại kiện hàng Hybrid CV (Tập chuẩn hóa Station A — 27 ảnh)
@@ -142,7 +157,8 @@ Chi tiết trong [`cv_package/evaluation_report.md`](cv_package/evaluation_repor
 | Chấp nhận sai (False Acceptance) | **2 / 27 (7,41%)** | `prism_OBJ003_001.jpg`, `prism_OBJ003_002.jpg` (đặt bẹp, nhầm Box) |
 | Độ trễ CPU trung bình | 583,7 ms *(ảnh 3472×3472)* | 15,57 ms nếu đã cắt sẵn ROI `224×224` |
 
-> *Giới hạn:* Tập đánh giá chỉ gồm **27 ảnh từ 3 vật thể vật lý** trên khay đen Station A (chụp bằng Android `3472×3472`), chưa phải tập kiểm thử độc lập đa vật thể và chưa đo đầy đủ domain shift sang khay mica trắng mờ trên `AMR-01`.
+> *Xác minh vòng kín thực tế trên `AMR-01` (20/12/2026 `22:03–22:04`, nhiệm vụ `AI-0016`):* Camera Pi 5 chụp khay mica nhận diện `triangular_prism` (`98,53%`) → tự lưu ảnh bằng chứng `PICKUP` (`AUTO_VERIFIED`, `16,3 KB`) → `AMR-01` tự chạy tới `DE_DO_3` trong `13 s` → AI xác nhận dỡ hàng `2/2` khung hình liên tiếp → tự lưu ảnh `DELIVERY` (`AUTO_VERIFIED`, `12,0 KB`) → cộng tồn kho `DE_DO_3: 5 → 6` → `COMPLETED` và tự quay về `HOME` (`SUCCEEDED`).
+> *Giới hạn:* Tập đánh giá đóng băng chỉ gồm **27 ảnh từ 3 vật thể vật lý** trên khay đen Station A (chụp bằng Android `3472×3472`), chưa phải tập kiểm thử độc lập đa vật thể và cần mở rộng đánh giá định lượng domain shift sang khay mica trắng mờ trên `AMR-01`.
 
 ---
 
@@ -170,6 +186,7 @@ SLAM_KLTN_FINAL/
 ├── maps/                      # Bản đồ kho mẫu (.pgm / .yaml)
 ├── tools/                     # Hiệu chỉnh LiDAR, motion report, ArUco ground-truth
 ├── scripts/                   # check_repo_hygiene.py, simulate_fleet_adversarial.py, summarize_fleet_reports.py
+├── testing_evidence/          # Minh chứng mã nguồn công cụ đo Ground Truth, benchmark Nav2, 6 bài test 2 robot & CV batch
 ├── docs/                      # CAD 3D (cad_renders/), số liệu khóa luận (thesis_motion_20261213/), ground_truth/
 ├── start_web.ps1              # Khởi động 1-Click trên Windows (Backend Dual + Frontend)
 └── start_web.bat              # Shortcut gọi nhanh start_web.ps1
@@ -241,11 +258,12 @@ pio run -d F:\SLAM_KLTN_FINAL\firmware
 | Bộ kiểm thử | Lệnh chạy | Kết quả xác minh |
 | :--- | :--- | :--- |
 | Kiểm tra bí mật & vệ sinh repo | `py -3.11 scripts/check_repo_hygiene.py` | **PASS** (0 file nhạy cảm, 0 private key) |
-| Backend đầy đủ (`web/backend/tests`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **254 passed, 2 skipped** (79 subtests) |
-| Frontend Unit Tests & Vite Build | `node --test (Get-ChildItem src -Recurse -Filter *.test.js)` & `npm run build` | **48 passed, 0 failed** · Build sạch (`539 kB`) |
+| Backend đầy đủ (`web/backend/tests`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **262 passed, 2 skipped** (79 subtests) |
+| Frontend WMS Tests & Vite Build | `node --test (Get-ChildItem web/src -Recurse -Filter *.test.js)` & `npm run build` | **35 passed, 0 failed** · Build sạch (`478,3 kB`) |
+| Công cụ kiểm thử lưu trữ (`testing_evidence/`) | `node --test (Get-ChildItem testing_evidence/web_tools -Recurse -Filter *.test.js)` | **19 passed, 0 failed** *(Ground Truth, Nav2 benchmark, 6 kịch bản 2 robot)* |
 | Firmware Python Tests (`firmware/tests`) | `py -3.11 -m pytest firmware/tests -q --tb=short -p no:cacheprovider` | **152 passed** (224 subtests) |
 | CV Inference, Tools & Pi Bringup | `py -3.11 -m pytest cv_inference/tests tools/test_*.py pi_bringup/test -q` | **81 passed, 3 skipped** *(tùy chọn `cv_eval` không đi kèm)* |
-| Mô phỏng phản biện 2 robot | `py -3.11 scripts/simulate_fleet_adversarial.py` | **960 + 60 ca: 0 deadlock, 0 ca `< 0,36 m`** |
+| Mô phỏng phản biện 2 robot | `py -3.11 scripts/simulate_fleet_adversarial.py` | **960 + 60 ca: 0 deadlock, 0 ca `< 0,36 m` (`min_dist = 0,445 / 0,539 m`)** |
 
 *(Ghi chú môi trường: `tests/test_demo_import.py` và `cv_inference/tests/test_evaluator.py` tự động `skip` khi bộ dữ liệu `demo/` hoặc gói nghiên cứu `cv_eval` không đi kèm; 2 bài test `ros2_ws/src/web_bridge/test/test_navigation_safety.py` cần môi trường Linux có `nav_msgs`/`geometry_msgs` của ROS 2 Jazzy — 168 test pure-Python còn lại của `ros2_ws` đạt trên Windows.)*
 

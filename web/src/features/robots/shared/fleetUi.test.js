@@ -79,8 +79,23 @@ test('queue shows AMR-01 detouring or waiting beside LINE-01\'s line', () => {
 
 test('command results map to feedback levels', () => {
   assert.equal(summarizeCommandResult({ status: 'blocked_conflict', message: 'm' }).level, 'danger');
+  assert.equal(summarizeCommandResult({ status: 'blocked_obstacle', message: 'o' }).level, 'danger');
   assert.equal(summarizeCommandResult({ status: 'queued_conflict' }).level, 'warning');
   assert.equal(summarizeCommandResult(undefined).level, 'ok');
   assert.equal(formatPeerDistance(0.456), '0.46 m');
   assert.equal(formatPeerDistance(null), '—');
+});
+
+test('queue shows LINE-01 AGV detour route around shared LiDAR obstacle', () => {
+  const items = getFleetQueue({
+    agv_detour_route: {
+      goal: 'DE_DO_1',
+      full_path: ['HOME', 'DE_DO_2', 'DE_DO_1'],
+      waypoints: ['DE_DO_2', 'DE_DO_1'],
+    },
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].key, 'agv_detour');
+  assert.match(items[0].label, /vòng né vật cản LiDAR → DE_DO_1/);
+  assert.match(items[0].detail, /HOME → DE_DO_2 → DE_DO_1/);
 });

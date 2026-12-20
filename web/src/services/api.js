@@ -398,6 +398,11 @@ export const sendFleetAgvCommand = (data) => request("/fleet/agv/command", {
 export const triggerFleetEstop = () => request("/fleet/estop", {
   method: "POST",
 });
+export const getSharedLidarMap = () => request("/fleet/shared-map");
+export const configureSharedLidarMap = (data) => request("/fleet/shared-map/config", {
+  method: "POST",
+  body: JSON.stringify(data),
+});
 
 // Real robot (Pi slam_toolbox) saved maps + per-map stations.
 const realMapPath = (mapName) => `/ros/real-maps/${encodeURIComponent(mapName)}/stations`;

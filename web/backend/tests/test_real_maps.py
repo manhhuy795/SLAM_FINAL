@@ -34,10 +34,10 @@ class MapStationStoreTest(unittest.TestCase):
         self.assertEqual([s["name"] for s in stations],
                          ["HOME", "CENTER", "DE_DO_1", "DE_DO_2", "DE_DO_3"])
         by_name = {s["name"]: s for s in stations}
-        self.assertEqual((by_name["DE_DO_1"]["x"], by_name["DE_DO_1"]["y"]), (1.74, -0.28))
-        self.assertEqual((by_name["DE_DO_2"]["x"], by_name["DE_DO_2"]["y"]), (1.06, 0.66))
-        self.assertEqual((by_name["DE_DO_3"]["x"], by_name["DE_DO_3"]["y"]), (0.82, -0.82))
-        self.assertEqual((by_name["CENTER"]["x"], by_name["CENTER"]["y"]), (0.80, 0.06))
+        self.assertEqual((by_name["DE_DO_1"]["x"], by_name["DE_DO_1"]["y"]), (1.78, -0.12))
+        self.assertEqual((by_name["DE_DO_2"]["x"], by_name["DE_DO_2"]["y"]), (0.99, 0.69))
+        self.assertEqual((by_name["DE_DO_3"]["x"], by_name["DE_DO_3"]["y"]), (0.87, -0.87))
+        self.assertEqual((by_name["CENTER"]["x"], by_name["CENTER"]["y"]), (0.91, -0.09))
         self.assertEqual(by_name["DE_DO_1"]["cargo_class"], "cylinder")
         self.assertEqual(by_name["DE_DO_2"]["cargo_class"], "rectangular_box")
         self.assertEqual(by_name["DE_DO_3"]["cargo_class"], "triangular_prism")

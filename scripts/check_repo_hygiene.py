@@ -24,6 +24,7 @@ FORBIDDEN_NAME_PATTERNS = [
     re.compile(r"(^|/)agv_camera\.json$", re.I),
     re.compile(r"(^|/)wrms\.backup\.db$", re.I),
     re.compile(r"(^|/)wrms\.db\.backup-", re.I),
+    re.compile(r"\.db-(wal|shm|journal)$", re.I),
     re.compile(r"(^|/)web/test-results/\.last-run\.json$", re.I),
 ]
 ALLOWED_EXCEPTIONS = {

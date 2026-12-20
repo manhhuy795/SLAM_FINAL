@@ -119,6 +119,15 @@ export function getFleetQueue(fleet) {
       });
     }
   }
+  const agvDetour = fleet?.agv_detour_route;
+  if (agvDetour?.goal && Array.isArray(agvDetour.full_path) && agvDetour.full_path.length > 2) {
+    items.push({
+      key: 'agv_detour',
+      level: 'info',
+      label: `${AGV_CODE} đi vòng né vật cản LiDAR → ${agvDetour.goal}`,
+      detail: `Lộ trình: ${agvDetour.full_path.join(' → ')}`,
+    });
+  }
   const pending = fleet?.pending_agv_command;
   if (pending?.cmd) {
     items.push({
@@ -134,7 +143,7 @@ export function getFleetQueue(fleet) {
 
 export function summarizeCommandResult(res) {
   const status = res?.status || 'success';
-  const level = status === 'blocked_conflict' || status === 'error'
+  const level = status === 'blocked_conflict' || status === 'blocked_obstacle' || status === 'error'
     ? 'danger'
     : (status === 'queued_conflict' ? 'warning' : 'ok');
   return { level, text: res?.message || 'Đã gửi lệnh.' };

@@ -33,6 +33,7 @@ from app.services.fleet_coordinator import (
     amr_to_map_coords,
     fleet_coordinator,
 )
+from app.services.ros_state import ros_state
 
 
 TEST_TOKEN = "test_agv_device_token_12345"
@@ -91,6 +92,8 @@ class AgvIotIntegrationTests(unittest.TestCase):
         replay_guard.reset()
         agv_runtime._robots.clear()
         _db_last_sync.clear()
+        self._orig_ros_hb = ros_state._last_heartbeat_monotonic
+        ros_state._last_heartbeat_monotonic = None
 
         self.app = FastAPI()
         self.app.include_router(fleet_router, prefix="/api")
@@ -115,6 +118,7 @@ class AgvIotIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.db_patch.stop()
         self.env.stop()
+        ros_state._last_heartbeat_monotonic = self._orig_ros_hb
         fleet_coordinator.reset()
         replay_guard.reset()
         agv_runtime._robots.clear()
