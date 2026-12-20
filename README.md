@@ -203,9 +203,12 @@ SLAM_KLTN_FINAL/
 ### 1. Cài đặt & khởi tạo CSDL sạch (`warehouse_arena`)
 
 ```powershell
-# Cài phụ thuộc Backend (dùng requirements-dev.txt nếu cần chạy pytest & firmware tests)
+# Cài phụ thuộc Backend (vận hành)
 Set-Location F:\SLAM_KLTN_FINAL\web\backend
 py -3.11 -m pip install -r requirements.txt
+
+# Hoặc cài kèm công cụ kiểm thử (pytest, pyserial) để chạy toàn bộ test suite:
+# py -3.11 -m pip install -r requirements-dev.txt
 
 # Khởi tạo CSDL sạch (2 robot, 5 trạm sa bàn, 3 loại hàng, không chứa log test cũ)
 py -3.11 seed_arena.py
@@ -232,7 +235,7 @@ Script khởi chạy đồng thời **Backend** (`run_dual_server.py`: chạy so
 >
 > **Tùy chọn bảo mật môi trường LAN/triển khai:**
 > - `WRMS_FLEET_API_TOKEN`: bật middleware xác thực toàn cục (trước cả bước parse body → trả `401`) cho toàn bộ route ghi (`POST/PUT/PATCH/DELETE /api/*` trừ các route thiết bị có xác thực riêng) và `/ws/fleet/agv`. Nếu không đặt khi lắng nghe `0.0.0.0`, backend sẽ in cảnh báo bảo mật ngay lúc khởi động. Trên Frontend, ưu tiên nhập token lúc chạy qua `localStorage.setItem("wrms_fleet_token", ...)` (tránh nhúng cứng `VITE_FLEET_API_TOKEN` vào bundle tĩnh khi triển khai công khai).
-> - `WRMS_ROS_BRIDGE_TOKEN`: xác thực toàn bộ đường giao tiếp của Pi 5 (`POST /api/ros/state|map|pose|scan-points|hardware-telemetry|navigation/command/*/status|navigation/path|real-maps/command/*/result|map-session/status` và toàn bộ route lấy lệnh `GET /api/ros/*/command`); nếu không đặt sẽ kế thừa `WRMS_FLEET_API_TOKEN`. `start_robot.sh` tự nạp `pi_bringup/backend.env` (không ghi đè biến truyền từ CLI) và `web_bridge_node.py` tự đính kèm header `X-Ros-Token`.
+> - `WRMS_ROS_BRIDGE_TOKEN`: xác thực toàn bộ đường giao tiếp của Pi 5 (`POST /api/ros/state|map|pose|scan-points|hardware-telemetry|navigation/command/*/status|navigation/path|real-maps/command/*/result|map-session/status` và toàn bộ route lấy lệnh `GET /api/ros/*/command`); nếu không đặt sẽ kế thừa `WRMS_FLEET_API_TOKEN`. `start_robot.sh` tự nạp các khóa hợp lệ theo allowlist từ `pi_bringup/backend.env` (chặn biến hệ thống/lệnh như `LD_*`, `PYTHON*`, `PATH`, `*_CMD`, không ghi đè biến truyền từ CLI) và `web_bridge_node.py` tự đính kèm header `X-Ros-Token`.
 > - `WRMS_ADMIN_TOKEN`: tách riêng quyền dùng cờ `force=true` vượt khóa xung đột / hủy cưỡng bức *(không cờ `force` nào vượt qua được chốt E-STOP toàn đội)*.
 > - `WRMS_CORS_ORIGINS` / `WRMS_ALLOW_CLOUDFLARE_TUNNEL=1`: chỉ định origin bổ sung khi truy cập từ máy khác trong LAN hoặc qua Cloudflare Tunnel.
 
@@ -262,16 +265,18 @@ pio run -d F:\SLAM_KLTN_FINAL\firmware
 
 ## Kiểm thử tự động (Số liệu chạy thực tế trên Windows Python 3.11)
 
+*(Cài đặt môi trường kiểm thử bằng `pip install -r web/backend/requirements-dev.txt`.)*
+
 | Bộ kiểm thử | Lệnh chạy | Kết quả xác minh |
 | :--- | :--- | :--- |
-| Kiểm tra bí mật & vệ sinh repo | `py -3.11 scripts/check_repo_hygiene.py` | **PASS** (0 file nhạy cảm, 0 private key / token cứng ở `HEAD`) |
-| Backend đầy đủ (`web/backend/tests`, cô lập DB qua `conftest.py`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **270 passed, 3 skipped** *(clean clone; `271 passed, 2 skipped` khi có local `logs/benchmarks/nav_20261209_*`; không ghi vào `data/wrms.db`)* |
-| Backend CI nhẹ không cần `torch` | `pytest tests/test_navigation.py ... test_warehouse_ops.py` | **114 passed, 0 failed** *(tách lazy-import `cv_recognition.py`, `tray_config.py`, `vision_test.py`)* |
-| Frontend WMS Tests & Vite Build | `node --test (Get-ChildItem web/src -Recurse -Filter *.test.js)` & `npm run build` | **35 passed, 0 failed** · Build sạch (`480,30 kB`) |
+| Kiểm tra bí mật & vệ sinh repo | `py -3.11 scripts/check_repo_hygiene.py` | **PASS** (`576` file tracked, 0 file nhạy cảm, 0 private key / token cứng ở `HEAD`) |
+| Backend đầy đủ (`web/backend/tests`, cô lập DB qua `conftest.py`) | `py -3.11 -m pytest tests -q --tb=short -p no:cacheprovider` | **272 passed, 3 skipped** *(clean clone; `273 passed, 2 skipped` khi có local `logs/benchmarks/nav_20261209_*`; không ghi vào `data/wrms.db`)* |
+| Backend CI nhẹ không cần `torch` | `pytest tests/test_navigation.py ... test_warehouse_ops.py` | **116 passed, 0 failed** *(tách lazy-import `cv_recognition.py`, `tray_config.py`, `vision_test.py`)* |
+| Frontend WMS Tests, Audit & Vite Build | `node --test (Get-ChildItem web/src -Recurse -Filter *.test.js)` · `npm audit` · `npm run build` | **35 passed, 0 failed** · `npm audit` **0 vulnerabilities** (`vite 7.3.8`) · Build sạch (`480,30 kB`) |
 | Công cụ kiểm thử lưu trữ (`testing_evidence/`) | `node --test (Get-ChildItem testing_evidence/web_tools -Recurse -Filter *.test.js)` | **19 passed, 0 failed** *(JS thuần; xem ghi chú commit tái lập trong `testing_evidence/README.md`)* |
 | Firmware Python Tests (`firmware/tests`) | `py -3.11 -m pytest firmware/tests -q --tb=short -p no:cacheprovider` | **152 passed** (224 subtests, cần `pyserial`) |
 | CV Package (`cv_package/tests`) | `py -3.11 -m pytest cv_package/tests -q` | **18 passed** |
-| CV Inference, Tools & Pi Bringup | `py -3.11 -m pytest cv_inference/tests tools pi_bringup/test -q` | **82 passed, 3 skipped** *(tùy chọn `cv_eval` không đi kèm)* |
+| CV Inference, Tools & Pi Bringup | `py -3.11 -m pytest cv_inference/tests tools pi_bringup/test -q` | **83 passed, 3 skipped** *(tùy chọn `cv_eval` không đi kèm)* |
 | ROS 2 Pure-Python (`ros2_ws`: `amr_hardware`, `web_bridge`, `amr_exploration`) | `pytest` với `PYTHONPATH` từng package (bỏ qua test cần `nav_msgs`/`action_msgs`) | **272 passed** (`117 + 130 + 25`) |
 | Mô phỏng phản biện 2 robot (`seed = 7`) | `py -3.11 scripts/simulate_fleet_adversarial.py` | **960 + 60 ca: 0 deadlock, 0 ca `< 0,36 m` (`min_dist = 0,445 / 0,539 m`)** |
 
@@ -279,8 +284,11 @@ pio run -d F:\SLAM_KLTN_FINAL\firmware
 
 ---
 
-## Giới hạn kỹ thuật & Ghi chú an toàn
+## Giới hạn kỹ thuật, An toàn & Hướng phát triển (Future Work)
 
 - **Không phải chuẩn an toàn công nghiệp:** Đây là hệ thống mẫu nghiên cứu khóa luận; vận hành thực tế vẫn cần công tắc dừng khẩn cơ khí (mechanical E-STOP) và mạch cắt nguồn độc lập theo ghi chú trong `firmware/src/main.cpp`.
-- **Single Point of Failure & Độ trễ polling:** Bộ điều phối chạy tập trung trong RAM trên máy Windows và `web_bridge` poll HTTP chu kỳ `0,20–0,25 s` (tương đương ~`4–5 cm` quãng đường ở `0,20 m/s` trước khi tính độ trễ mạng/phanh). Nếu mất kết nối backend, `LINE-01` có watchdog `5 s`, còn `AMR-01` cần giám sát cục bộ bổ sung ở hướng phát triển tương lai.
-- **Bảo mật kho mã nguồn:** Các tệp nhạy cảm (`.env`, `pi_bringup/backend.env`, `firmware/include/wifi_secrets.h`, `web/backend/certs/`, `web/backend/data/phone_camera_devices.json`, `web/backend/data/agv_camera.json`, `logs/*.jsonl`, `web/backend/data/task_proofs/`, `web/backend/data/fleet_test_reports/`, `*.db-wal`, `*.db-shm`) đều bị loại trừ qua [`.gitignore`](.gitignore) và kiểm tra tự động ở `HEAD` bằng [`scripts/check_repo_hygiene.py`](scripts/check_repo_hygiene.py) (quét cả private key PEM lẫn token/HMAC mẫu cứng). *(Ghi nhận minh bạch: cặp chứng chỉ TLS cũ từng bị commit ở `ed34795..d81da98` và chuỗi default token/HMAC cũ trong `pi_bringup/amr_iot_bridge.py` ở `09d9d5f..94dc18b` đều đã được gỡ khỏi `HEAD`; trước khi triển khai dài hạn cần xoay khóa/CA/token mới trên thiết bị thực tế, và nếu muốn xóa hẳn khỏi lịch sử Git cũ thì chạy `git filter-repo`.)*
+- **Single Point of Failure & Độ trễ polling (`web_bridge`):** Bộ điều phối chạy tập trung trong RAM trên máy Windows và `web_bridge` poll HTTP chu kỳ `0,20–0,25 s` (tương đương ~`4–5 cm` quãng đường ở `0,20 m/s` trước khi tính độ trễ mạng/phanh). Nếu mất kết nối backend, `LINE-01` có watchdog `5 s`, còn `web_bridge` trên `AMR-01` hiện chưa tự hủy goal Nav2 khi mất backend kéo dài (hướng phát triển: bổ sung watchdog hủy goal cục bộ sau khi đo kiểm thực tế độ trễ Wi-Fi trên ROS 2 Jazzy).
+- **Trạng thái E-STOP trong RAM & Đồng hồ nội bộ:** `_estop_state` lưu trong RAM của backend (khởi động lại backend sẽ mất chốt trong RAM; phía `AMR-01` vẫn có `STARTUP_ESTOP` ở ESP32 nhưng `LINE-01` chưa lưu bền vững); bộ điều phối sử dụng `time.time()` cho cửa sổ thời gian (hướng phát triển: lưu chốt E-STOP bền vững qua SQLite và chuyển cửa sổ đo sang `time.monotonic()`).
+- **Firmware & Cấu hình Nav2 trên phần cứng thật:** Firmware ESP32-S3 hiện giám sát lệnh qua UART timeout `500 ms` (`ROS2_CMD_TIMEOUT_MS`), chưa bật hardware task watchdog `esp_task_wdt` (cần kiểm chứng trực tiếp trên phần cứng để tránh boot-loop); `pi_bringup/nav2_real.yaml` đã cấu hình `collision_monitor` (`VelocityPolygonStop` trên `/scan_fixed`) và giữ nguyên `transform_tolerance: 1.0 s` đúng theo cấu hình thực nghiệm đã đo.
+- **Triển khai Web sản xuất & Kênh `/ws`:** Script `start_web.ps1` phục vụ nhanh giao diện qua Vite dev server (`vite 7.3.8`, `0` lỗ hổng `npm audit`) và kênh `/ws` chỉ phát telemetry một chiều (read-only) trong mạng LAN. Khi triển khai lâu dài nên phục vụ gói tĩnh `web/dist` trực tiếp qua FastAPI/reverse proxy (bỏ `allowedHosts: [".trycloudflare.com"]`) và bổ sung xác thực subprotocol cho `/ws`.
+- **Bảo mật kho mã nguồn:** Các tệp nhạy cảm (`.env`, `pi_bringup/backend.env`, `firmware/include/wifi_secrets.h`, `web/backend/certs/`, `web/backend/data/phone_camera_devices.json`, `web/backend/data/agv_camera.json`, `logs/*.jsonl`, `web/backend/data/task_proofs/`, `web/backend/data/fleet_test_reports/`, `*.db-wal`, `*.db-shm`) đều bị loại trừ qua [`.gitignore`](.gitignore) và kiểm tra tự động ở `HEAD` bằng [`scripts/check_repo_hygiene.py`](scripts/check_repo_hygiene.py) (quét cả private key PEM lẫn token/HMAC mẫu cứng). *(Ghi nhận minh bạch: cặp chứng chỉ TLS cũ từng bị commit ở `ed34795..d81da98` và chuỗi default token/HMAC cũ trong `pi_bringup/amr_iot_bridge.py` ở `09d9d5f..94dc18b` đều đã được gỡ khỏi `HEAD`; trước khi triển khai dài hạn cần xoay khóa/CA/token mới trên thiết bị thực tế và có thể đính kèm các tệp dữ liệu lớn như bản đồ `warehouse_arena`, 27 ảnh CV và nhật ký thực nghiệm lên mục GitHub Releases.)*
