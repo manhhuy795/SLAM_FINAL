@@ -627,6 +627,66 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
                     db.commit()
             db.close()
 
+    # --- F1 Regression: Pre-queued legacy /api/agv command replaced by STOP on fleet E-STOP ---
+    def test_fleet_estop_replaces_prequeued_legacy_agv_command_with_stop(self):
+        from app.services.agv_runtime import agv_runtime
+
+        client = TestClient(app)
+        telem = {
+            "x": 0.728,
+            "y": 0.0,
+            "yaw": 0.0,
+            "dist": 0.0,
+            "speed": 0.0,
+            "line_mask": 4,
+            "line_err": 0.0,
+            "ticks_l": 0,
+            "ticks_r": 0,
+            "pwm_l": 0,
+            "pwm_r": 0,
+            "ack_id": 0,
+            "auto_loop": False,
+            "state": "STOPPED",
+        }
+        try:
+            fleet_coordinator.reset()
+            with patch.dict(
+                os.environ,
+                {
+                    "WRMS_FLEET_API_TOKEN": "op-secret",
+                    "WRMS_AGV_ENABLE_COMMANDS": "1",
+                    "WRMS_AGV_TOKEN": "agv-secret",
+                },
+            ):
+                op_headers = {"X-Fleet-Token": "op-secret"}
+                agv_headers = {"X-AGV-Token": "agv-secret"}
+
+                for payload in ({"action": "start"}, {"action": "mission", "mission_id": "M2"}):
+                    with self.subTest(payload=payload):
+                        fleet_coordinator.reset()
+                        with agv_runtime._lock:
+                            agv_runtime._robots.clear()
+
+                        t1 = client.post("/api/agv/LINE-01/telemetry", json=telem, headers=agv_headers)
+                        self.assertEqual(t1.status_code, 200)
+
+                        queued = client.post("/api/agv/LINE-01/command", json=payload, headers=op_headers)
+                        self.assertEqual(queued.status_code, 200)
+                        queued_id = queued.json()["cmd_id"]
+
+                        estop = client.post("/api/fleet/estop", headers=op_headers)
+                        self.assertEqual(estop.status_code, 200)
+
+                        t2 = client.post("/api/agv/LINE-01/telemetry", json=telem, headers=agv_headers)
+                        self.assertEqual(t2.status_code, 200)
+                        body = t2.json()
+                        self.assertEqual(body["cmd"], "STOP")
+                        self.assertGreater(body["cmd_id"], queued_id)
+        finally:
+            fleet_coordinator.reset()
+            with agv_runtime._lock:
+                agv_runtime._robots.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

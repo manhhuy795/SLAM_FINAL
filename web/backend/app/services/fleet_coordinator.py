@@ -1820,6 +1820,8 @@ class FleetCoordinator:
             self._agv_proximity_stopped_at = 0.0
             self._agv_resume_station = ""
             agv_cmd = self._queue_agv_cmd("STOP", reason="fleet_estop")
+            from app.services.agv_runtime import agv_runtime
+            agv_runtime.force_stop_all()
             nav_status = None
             try:
                 nav_status = self.navigation_state.create_cancel(force_clear=False)

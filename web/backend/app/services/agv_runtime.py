@@ -96,11 +96,47 @@ class AgvRuntime:
                 entry["pending"] = None
 
             pending = entry["pending"]
+            if pending and pending["cmd"] != "STOP":
+                from app.services.fleet_coordinator import fleet_coordinator
+                if fleet_coordinator.is_estop_active():
+                    entry["next_id"] += 1
+                    if entry["next_id"] >= 2_000_000_000:
+                        entry["next_id"] = 1_000_000
+                    entry["pending"] = {
+                        "id": entry["next_id"],
+                        "cmd": "STOP",
+                        "created_at": now,
+                    }
+                    entry["last_command"] = "STOP"
+                    entry["command_status"] = "PENDING"
+                    pending = entry["pending"]
             return {
                 "status": "ok",
                 "cmd": pending["cmd"] if pending else None,
                 "cmd_id": pending["id"] if pending else 0,
             }
+
+    def force_stop_all(self):
+        """Replace any pending non-STOP legacy AGV command with STOP when fleet E-STOP latches."""
+        now = monotonic()
+        replaced = []
+        with self._lock:
+            for code, entry in self._robots.items():
+                self._expire(entry, now)
+                pending = entry["pending"]
+                if pending and pending["cmd"] != "STOP":
+                    entry["next_id"] += 1
+                    if entry["next_id"] >= 2_000_000_000:
+                        entry["next_id"] = 1_000_000
+                    entry["pending"] = {
+                        "id": entry["next_id"],
+                        "cmd": "STOP",
+                        "created_at": now,
+                    }
+                    entry["last_command"] = "STOP"
+                    entry["command_status"] = "PENDING"
+                    replaced.append({"robot_code": code, "cmd_id": entry["next_id"], "cmd": "STOP"})
+        return replaced
 
     def command(self, code, cmd):
         now = monotonic()
