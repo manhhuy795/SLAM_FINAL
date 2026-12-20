@@ -31,6 +31,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 from .departure import DepartureConfig, departure_command, needs_departure, scan_clearances
 from .home_approach import HomeApproachConfig, HomeApproachSequence, is_home_goal, reverse_command
+from .http_auth import build_bridge_headers, resolve_bridge_token
 from .measurement import (
     MapOdomHistory,
     RecoveryReasonTracker,
@@ -74,12 +75,13 @@ class _PersistentHttpClient:
         ConnectionResetError,
     )
 
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, default_headers: dict | None = None):
         parsed = urlsplit(base_url.rstrip("/"))
         self.scheme = (parsed.scheme or "http").lower()
         self.host = parsed.hostname or "127.0.0.1"
         self.port = parsed.port or (443 if self.scheme == "https" else 80)
         self.base_path = parsed.path.rstrip("/")
+        self.default_headers = dict(default_headers) if default_headers else {}
         self._local = threading.local()
         self._conns_lock = threading.Lock()
         self._conns = []
@@ -119,6 +121,8 @@ class _PersistentHttpClient:
                 headers: dict | None = None, timeout: float = 1.0):
         path = f"{self.base_path}{endpoint}"
         req_headers = {"Connection": "keep-alive"}
+        if self.default_headers:
+            req_headers.update(self.default_headers)
         if headers:
             req_headers.update(headers)
 
@@ -193,6 +197,7 @@ class WebBridge(Node):
 
         self.declare_parameter("managed_maps", False)
         self.declare_parameter("backend_url", "http://127.0.0.1:8000")
+        self.declare_parameter("bridge_token", "")
         self.declare_parameter("robot_id", 1)
         self.declare_parameter("map_topic", "/map")
         self.declare_parameter("scan_topic", "/scan")
@@ -245,7 +250,13 @@ class WebBridge(Node):
         self.backend_url = str(
             self.get_parameter("backend_url").value
         ).rstrip("/")
-        self._http_client = _PersistentHttpClient(self.backend_url)
+        self.bridge_token = resolve_bridge_token(
+            str(self.get_parameter("bridge_token").value)
+        )
+        self._http_client = _PersistentHttpClient(
+            self.backend_url,
+            default_headers=build_bridge_headers(self.bridge_token),
+        )
         self.robot_id = int(self.get_parameter("robot_id").value)
         self.map_topic = str(self.get_parameter("map_topic").value)
         self.scan_topic = str(self.get_parameter("scan_topic").value)
@@ -1899,7 +1910,11 @@ class WebBridge(Node):
     def _get_http_client(self):
         client = getattr(self, "_http_client", None)
         if client is None:
-            client = _PersistentHttpClient(self.backend_url)
+            token = getattr(self, "bridge_token", "") or resolve_bridge_token()
+            client = _PersistentHttpClient(
+                self.backend_url,
+                default_headers=build_bridge_headers(token),
+            )
             self._http_client = client
         return client
 

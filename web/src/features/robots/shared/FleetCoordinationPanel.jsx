@@ -72,6 +72,7 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
   const [robotChoice, setRobotChoice] = useState('auto'); // 'auto' | 'AMR-01' | 'LINE-01'
   const [opsBusy, setOpsBusy] = useState(false);
   const [opsFeedback, setOpsFeedback] = useState(null);
+  const [confirmEstopRelease, setConfirmEstopRelease] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -114,6 +115,12 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (!fleet?.estop_status?.active && confirmEstopRelease) {
+      setConfirmEstopRelease(false);
+    }
+  }, [fleet?.estop_status?.active, confirmEstopRelease]);
 
   const stockByRack = useMemo(() => {
     const map = {};
@@ -206,31 +213,83 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
             <span className="fleet-status-label">Khoảng cách 2 xe · Chống va chạm 4 lớp</span>
             <strong className="fleet-status-distance mono">{formatPeerDistance(fleet.peer_distance_m)}</strong>
           </div>
-          {fleet.estop_status?.active ? (
-            <button
-              type="button"
-              className="primary-button"
-              disabled={urgentBusyKey === 'fleet_estop_release'}
-              title="Mở khóa chốt E-STOP toàn đội để cho phép điều khiển lại AMR-01 và LINE-01"
-              onClick={() => runUrgent('fleet_estop_release', () => releaseFleetEstop())}
-            >
-              <Unlock size={16} aria-hidden="true" />
-              {urgentBusyKey === 'fleet_estop_release' ? 'Đang mở khóa…' : 'Mở khóa E-STOP'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="fleet-estop-button"
-              disabled={urgentBusyKey === 'fleet_estop'}
-              title="Dừng khẩn cấp cả AMR-01 và LINE-01 (luôn khả dụng kể cả khi có lệnh khác đang chờ)"
-              onClick={() => runUrgent('fleet_estop', () => triggerFleetEstop())}
-            >
-              <OctagonAlert size={16} aria-hidden="true" />
-              {urgentBusyKey === 'fleet_estop' ? 'Đang dừng…' : 'E-STOP toàn đội'}
-            </button>
-          )}
+          <button
+            type="button"
+            className="fleet-estop-button"
+            disabled={urgentBusyKey === 'fleet_estop'}
+            title="Dừng khẩn cấp cả AMR-01 và LINE-01 (luôn giữ cố định vị trí; bấm nhiều lần chỉ tái kích hoạt E-STOP, không bao giờ tự mở khóa)"
+            onClick={() => {
+              setConfirmEstopRelease(false);
+              runUrgent('fleet_estop', () => triggerFleetEstop());
+            }}
+          >
+            <OctagonAlert size={16} aria-hidden="true" />
+            {urgentBusyKey === 'fleet_estop'
+              ? 'Đang dừng…'
+              : (fleet.estop_status?.active ? 'E-STOP đang chốt' : 'E-STOP toàn đội')}
+          </button>
         </div>
         <p className="fleet-status-text">{alert.text}</p>
+
+        {fleet.estop_status?.active && (
+          <div
+            role="alert"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '8px 10px',
+              borderRadius: 8,
+              background: '#fef2f2',
+              border: '1px solid #fecaca',
+              marginBottom: 8,
+            }}
+          >
+            <span style={{ fontSize: 12.5, color: '#991b1b', fontWeight: 600 }}>
+              {confirmEstopRelease
+                ? 'Xác nhận đã kiểm tra sa bàn an toàn trước khi mở khóa E-STOP toàn đội?'
+                : 'Chốt E-STOP toàn đội đang khóa mọi lệnh di chuyển (AMR-01 & LINE-01).'}
+            </span>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {!confirmEstopRelease ? (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={urgentBusyKey === 'fleet_estop_release'}
+                  onClick={() => setConfirmEstopRelease(true)}
+                >
+                  <Unlock size={14} aria-hidden="true" />
+                  Mở khóa E-STOP…
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={urgentBusyKey === 'fleet_estop_release'}
+                    onClick={() => setConfirmEstopRelease(false)}
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={urgentBusyKey === 'fleet_estop_release'}
+                    onClick={() => {
+                      setConfirmEstopRelease(false);
+                      runUrgent('fleet_estop_release', () => releaseFleetEstop());
+                    }}
+                  >
+                    <Unlock size={14} aria-hidden="true" />
+                    {urgentBusyKey === 'fleet_estop_release' ? 'Đang mở khóa…' : 'Xác nhận mở khóa'}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="fleet-locks" aria-label="Khóa trạm và ngã tư CENTER">
           {locks.map(({ station, owner, ownerName }) => (

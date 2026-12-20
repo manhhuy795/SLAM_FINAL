@@ -4,7 +4,9 @@ import math
 import threading
 import time
 from uuid import uuid4
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+
+from .http_auth import build_bridge_headers, resolve_bridge_token
 
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from lifecycle_msgs.srv import GetState
@@ -80,7 +82,9 @@ class ManagedMaps:
             return False
 
     def read_json(self,path):
-        with urlopen(self.node.backend_url+path,timeout=3) as response:
+        token=getattr(self.node,"bridge_token","") or resolve_bridge_token()
+        req=Request(self.node.backend_url+path,headers=build_bridge_headers(token))
+        with urlopen(req,timeout=3) as response:
             return json.load(response)
 
     def _checks(self):

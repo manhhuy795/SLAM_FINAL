@@ -5,6 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.routes.fleet import _require_ros_bridge_auth, require_fleet_operator_dep
 from app.api.routes.maps import find_map
 from app.db.deps import get_db
 from app.services.map_session import map_session
@@ -51,7 +52,7 @@ def status():
     return map_session.status()
 
 
-@router.post("/apply")
+@router.post("/apply", dependencies=[Depends(require_fleet_operator_dep)])
 def apply(data:ApplyMap, background_tasks:BackgroundTasks,db:Session=Depends(get_db)):
     result=map_session.request(find_map(db,data.map_id),db,data.operation,
                                data.initial_pose.model_dump() if data.initial_pose else None,data.planning_revision)
@@ -59,12 +60,12 @@ def apply(data:ApplyMap, background_tasks:BackgroundTasks,db:Session=Depends(get
     return result
 
 
-@router.get("/command")
+@router.get("/command", dependencies=[Depends(_require_ros_bridge_auth)])
 def command():
     return map_session.claim()
 
 
-@router.post("/status")
+@router.post("/status", dependencies=[Depends(_require_ros_bridge_auth)])
 def report(data:SessionReport,background_tasks:BackgroundTasks):
     result=map_session.update(data.model_dump())
     queue_broadcast(background_tasks,"MAP_SESSION_UPDATED",result)

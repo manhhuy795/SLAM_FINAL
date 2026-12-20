@@ -1,8 +1,10 @@
 import os
+import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
 
 from app.api.routes.robots import router as robots_router
@@ -27,7 +29,12 @@ from app.models.agv_mission_config import AgvMissionConfig
 from app.api.routes.planning import router as planning_router
 from app.api.routes.cv import router as cv_router
 from app.api.routes.inventory import router as inventory_router
-from app.api.routes.fleet import router as fleet_router, ws_router as fleet_ws_router
+from app.api.routes.fleet import (
+    _require_fleet_operator_auth,
+    _require_ros_bridge_auth,
+    router as fleet_router,
+    ws_router as fleet_ws_router,
+)
 from app.api.routes.agv_iot import router as agv_iot_router, ws_router as agv_iot_ws_router
 from app.services.inventory import ensure_location_inventory_columns
 from app.services.agv_iot_protocol import load_agv_env_defaults_at_startup
@@ -67,6 +74,82 @@ app = FastAPI(
 _ALLOW_CLOUDFLARE_TUNNEL = os.getenv("WRMS_ALLOW_CLOUDFLARE_TUNNEL", "0").strip().lower() in (
     "1", "true", "yes",
 )
+
+# Device-authenticated routes (enforce their own X-Device-Token / HMAC / pairing code).
+_DEVICE_AUTH_EXACT_PATHS = {
+    "/api/devices/pair",
+    "/api/camera/upload",
+    "/api/telemetry",
+    "/api/fleet/agv/telemetry",
+}
+_DEVICE_AUTH_PATTERNS = (
+    re.compile(r"^/api/agv/[^/]+/telemetry$"),
+)
+
+# ROS 2 web_bridge routes (authenticated via X-Ros-Token / X-Fleet-Token / Bearer).
+# Read-only UI polling routes (GET /api/ros/state, /map, /pose, /scan-points, etc.)
+# stay readable for the dashboard even when WRMS_ROS_BRIDGE_TOKEN is configured.
+_BRIDGE_AUTH_EXACT_METHODS = {
+    ("GET", "/api/ros/hardware/command"),
+    ("GET", "/api/ros/navigation/command"),
+    ("GET", "/api/ros/real-maps/command"),
+    ("GET", "/api/ros/map-session/command"),
+    ("POST", "/api/ros/state"),
+    ("POST", "/api/ros/map"),
+    ("POST", "/api/ros/scan-points"),
+    ("POST", "/api/ros/pose"),
+    ("POST", "/api/ros/hardware-telemetry"),
+    ("POST", "/api/ros/navigation/path"),
+    ("POST", "/api/ros/map-session/status"),
+}
+_BRIDGE_AUTH_POST_PATTERNS = (
+    re.compile(r"^/api/ros/navigation/command/\d+/status$"),
+    re.compile(r"^/api/ros/real-maps/command/\d+/result$"),
+)
+
+
+def _is_bridge_auth_request(method: str, path: str) -> bool:
+    if (method, path) in _BRIDGE_AUTH_EXACT_METHODS:
+        return True
+    if method == "POST" and any(p.match(path) for p in _BRIDGE_AUTH_POST_PATTERNS):
+        return True
+    return False
+
+
+def _is_device_auth_path(path: str) -> bool:
+    return path in _DEVICE_AUTH_EXACT_PATHS or any(p.match(path) for p in _DEVICE_AUTH_PATTERNS)
+
+
+@app.middleware("http")
+async def enforce_optional_api_auth(request: Request, call_next):
+    """Unified pre-validation auth gate when WRMS_FLEET_API_TOKEN / WRMS_ROS_BRIDGE_TOKEN is set.
+
+    Runs inside CORSMiddleware (added below so CORS stays outermost and handles OPTIONS preflight)
+    and BEFORE FastAPI body parsing (so unauthorized requests receive 401 rather than 422).
+    """
+    method = request.method.upper()
+    path = request.url.path
+    if method != "OPTIONS" and path.startswith("/api/"):
+        if _is_bridge_auth_request(method, path):
+            try:
+                _require_ros_bridge_auth(
+                    x_ros_token=request.headers.get("x-ros-token"),
+                    x_fleet_token=request.headers.get("x-fleet-token"),
+                    authorization=request.headers.get("authorization"),
+                )
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        elif method in ("POST", "PUT", "PATCH", "DELETE") and not _is_device_auth_path(path):
+            try:
+                _require_fleet_operator_auth(
+                    request.headers.get("x-fleet-token"),
+                    request.headers.get("authorization"),
+                    require_admin=False,
+                )
+            except HTTPException as exc:
+                return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,

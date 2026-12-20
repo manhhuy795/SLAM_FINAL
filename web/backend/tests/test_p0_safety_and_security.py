@@ -131,12 +131,28 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
         self.assertEqual(fc.pending_agv_command["cmd"], "STOP")
         self.assertEqual(fc.pending_agv_command["cmd_id"], stop_id)
 
-        # AMR goto must also be blocked while fleet E-STOP is latched
+        # AMR goto must also be blocked while fleet E-STOP is latched (even with force=True!)
         amr_code, amr_res, _ = fc.dispatch_amr_command("goto_station", station="DE_DO_1")
         self.assertEqual(amr_code, 409)
         self.assertEqual(amr_res["status"], "blocked_estop")
 
-        # After explicit E-STOP release + AGV STOP ACK, motion commands succeed again
+        amr_force_code, amr_force_res, _ = fc.dispatch_amr_command("goto_station", station="DE_DO_1", force=True)
+        self.assertEqual(amr_force_code, 409)
+        self.assertEqual(amr_force_res["status"], "blocked_estop")
+        self.assertEqual(nav.get_status()["state"], "IDLE")
+
+        # AGV force=True must ALSO return 409 (never lie with 200 while keeping STOP!)
+        agv_force_code, agv_force_res = fc.dispatch_agv_command("go_to", station="DE_DO_1", force=True)
+        self.assertEqual(agv_force_code, 409)
+        self.assertEqual(agv_force_res["status"], "blocked_estop")
+        self.assertEqual(fc.pending_agv_command["cmd"], "STOP")
+
+        # Per-robot release/unlock/start must NEVER clear the fleet-wide E-STOP latch
+        self.assertEqual(fc.dispatch_amr_command("release_estop")[0], 409)
+        self.assertEqual(fc.dispatch_agv_command("start")[0], 409)
+        self.assertTrue(fc.get_state()["estop_status"]["active"])
+
+        # After explicit fleet E-STOP release + AGV STOP ACK, motion commands succeed again
         fc.release_fleet_estop()
         fc.handle_agv_telemetry({
             "robot_id": "AGV_Ver2", "state": "IDLE", "station": "HOME",
@@ -145,6 +161,22 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
         code_ok, res_ok = fc.dispatch_agv_command("go_to", station="DE_DO_1")
         self.assertEqual(code_ok, 200)
         self.assertEqual(res_ok["command"]["cmd"], "GO_TO:DE_DO_1")
+
+    def test_unacked_proximity_stop_rejects_agv_goto_with_409_never_lies_200(self):
+        nav = NavigationState()
+        nav.set_nav2_online(True)
+        ros = _make_ros()
+        ros.set_pose({"x": 0.99, "y": 0.69, "yaw": 0.0, "robot_id": 1})
+        fc = FleetCoordinator(nav_state=nav, current_ros_state=ros)
+        fc.handle_agv_telemetry({
+            "robot_id": "AGV_Ver2", "state": "MOVING", "station": "HOME",
+            "target_station": "DE_DO_1", "x": 0.728, "y": 0.40,
+        })
+        stop_pkt = fc._queue_agv_cmd("STOP", reason="proximity_stop_0.35m")
+        code, body = fc.dispatch_agv_command("go_to", station="DE_DO_1")
+        self.assertEqual(code, 409)
+        self.assertEqual(body["status"], "blocked_unacked_stop")
+        self.assertEqual(fc.pending_agv_command["cmd_id"], stop_pkt["cmd_id"])
 
     # --- P0-04A: Non-STOP command cannot silently overwrite unacked emergency STOP ---
     def test_unacked_emergency_stop_is_not_overwritten_while_agv_moving(self):
@@ -306,15 +338,49 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
             self.assertEqual(client.post("/api/ros/pose", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code, 401)
             self.assertEqual(client.post("/api/ros/navigation/goal", json={"x": 0.0, "y": 0.0, "yaw": 0.0}).status_code, 401)
             self.assertEqual(client.post("/api/ros/navigation/cancel").status_code, 401)
-            self.assertEqual(client.post("/api/ros/navigation/cancel?force=true").status_code, 403)
+            self.assertEqual(client.post("/api/ros/navigation/cancel?force=true").status_code, 401)
             self.assertEqual(client.post("/api/fleet/tests/start", json={"scenario": "station_lock"}).status_code, 401)
-            # Operator token rejected for force=true cancel; admin token passes auth check
+
+            # Bridge claim & status routes must enforce auth so attacker CANNOT steal ENGAGE_ESTOP / CANCEL!
+            self.assertEqual(client.get("/api/ros/hardware/command").status_code, 401)
+            self.assertEqual(client.get("/api/ros/navigation/command").status_code, 401)
+            self.assertEqual(client.post("/api/ros/navigation/command/1/status", json={}).status_code, 401)
+            self.assertEqual(client.post("/api/ros/navigation/path", json={}).status_code, 401)
+            self.assertEqual(client.get("/api/ros/real-maps/command").status_code, 401)
+            self.assertEqual(client.post("/api/ros/real-maps/command/1/result", json={}).status_code, 401)
+            self.assertEqual(client.get("/api/ros/map-session/command").status_code, 401)
+            self.assertEqual(client.post("/api/ros/map-session/status", json={}).status_code, 401)
+
+            # Verify ENGAGE_ESTOP queued by operator is NOT stolen by unauthenticated GET, then delivered via X-Ros-Token
+            hw_cmd = client.get("/api/ros/hardware/command", headers={"X-Ros-Token": "op-secret"})
+            self.assertEqual(hw_cmd.status_code, 200)
+            self.assertEqual((hw_cmd.json() or {}).get("action"), "ENGAGE_ESTOP")
+
+            # Global operator write middleware blocks ALL operational write routes with 401 BEFORE 422
+            for method, path in (
+                ("POST", "/api/fleet/agv/command"),
+                ("POST", "/api/ops/picking/start"),
+                ("POST", "/api/tasks"),
+                ("POST", "/api/phone-camera/pairing-code"),
+                ("PUT", "/api/cv/agv-camera/config"),
+                ("POST", "/api/robots/safe-stop"),
+                ("POST", "/api/cv/dispatch"),
+                ("POST", "/api/locations"),
+            ):
+                resp = client.request(method, path, json={})
+                self.assertEqual(resp.status_code, 401, f"Expected 401 on {method} {path}, got {resp.status_code}")
+
+            # Read-only ROS telemetry polling for the dashboard remains accessible (200)
+            self.assertEqual(client.get("/api/ros/state").status_code, 200)
+            self.assertEqual(client.get("/api/ros/pose").status_code, 200)
+
+            # Operator token rejected for force=true cancel (403); admin token passes auth check
             self.assertEqual(
                 client.post("/api/ros/navigation/cancel?force=true", headers={"X-Fleet-Token": "op-secret"}).status_code,
                 403,
             )
             self.assertEqual(
-                client.post("/api/ros/scan-points", json={"frame_id": "map", "points": []}, headers={"X-Fleet-Token": "op-secret"}).status_code,
+                client.post("/api/ros/scan-points", json={"frame_id": "map", "points": []}, headers={"X-Ros-Token": "op-secret"}).status_code,
                 200,
             )
             # E-STOP release endpoint enforces token too

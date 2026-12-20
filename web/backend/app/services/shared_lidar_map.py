@@ -121,7 +121,11 @@ MIN_CLUSTER_POINTS = 3             # minimum LiDAR hits on an edge in a single s
 MIN_CONFIRM_SCANS = 3              # consecutive hit scans needed to confirm a static obstacle
 CLEAR_SCANS_REQUIRED = 5           # consecutive clear, unoccluded, unmasked scans needed to auto-clear
 MIN_VALID_SCAN_POINTS = 5          # empty / degraded dropout scans never clear remembered obstacles
-CLEAR_SECTOR_HALF_ANGLE_RAD = math.radians(15.0)  # angular cone toward stored centroid to verify pass-through ray
+CLEAR_SECTOR_HALF_ANGLE_RAD = math.radians(4.0)   # narrow +-4 deg cone toward stored centroid
+OCCLUSION_CONE_HALF_ANGLE_RAD = math.radians(5.0) # closer return inside +-5 deg or corridor flags occlusion
+OCCLUSION_CORRIDOR_HALF_WIDTH_M = 0.08            # 8 cm half-width around line of sight catches thin 3 cm poles
+OCCLUSION_STOP_BEFORE_TARGET_M = 0.10             # any hit > 10 cm closer than centroid occludes the line of sight
+MIN_CLEAR_RAYS = 2                 # require >= 2 clear rays passing past centroid in +-4 deg cone
 CLEAR_RAY_PASS_MARGIN_M = 0.08     # ray must reach at least (dist_to_centroid - margin) to prove no occlusion
 CLEAR_ROBOT_MASK_RADIUS_M = ROBOT_EXCLUSION_RADIUS_M + EDGE_BLOCK_HALF_WIDTH_M  # 0.44 m around centroid
 CLEAR_EDGE_MASK_RADIUS_M = ROBOT_EXCLUSION_RADIUS_M + 0.08                      # 0.36 m around edge polyline
@@ -138,25 +142,40 @@ def _has_clear_ray_past_point(
     target_xy: Point,
     scan_points: Sequence[Point],
 ) -> bool:
-    """True iff at least one finite LiDAR return lies in the angular cone toward ``target_xy``
-    and reaches at least ``dist(observer_xy, target_xy) - CLEAR_RAY_PASS_MARGIN_M`` (proving
-    the sector is actively scanned and not occluded by a closer obstacle)."""
+    """True iff the narrow line-of-sight cone toward ``target_xy`` is NOT occluded by any closer
+    object (including narrow <= 3 cm poles) AND at least ``MIN_CLEAR_RAYS`` finite LiDAR returns
+    inside ``+-CLEAR_SECTOR_HALF_ANGLE_RAD`` reach past ``target_xy``."""
     target_dx = target_xy[0] - observer_xy[0]
     target_dy = target_xy[1] - observer_xy[1]
     target_dist = math.hypot(target_dx, target_dy)
     if target_dist < 0.05:
         return False
+    ux = target_dx / target_dist
+    uy = target_dy / target_dist
     target_ang = math.atan2(target_dy, target_dx)
     min_pass_dist = max(0.0, target_dist - CLEAR_RAY_PASS_MARGIN_M)
+    max_occluder_dist = target_dist - OCCLUSION_STOP_BEFORE_TARGET_M
+
+    clear_rays = 0
     for px, py in scan_points:
         dx = px - observer_xy[0]
         dy = py - observer_xy[1]
         r = math.hypot(dx, dy)
-        if r < min_pass_dist:
+        if r <= ROBOT_EXCLUSION_RADIUS_M:
             continue
-        if _angle_diff(math.atan2(dy, dx), target_ang) <= CLEAR_SECTOR_HALF_ANGLE_RAD:
-            return True
-    return False
+        ang_err = _angle_diff(math.atan2(dy, dx), target_ang)
+        # 1) Fail-closed on ANY closer occluder sitting on the line of sight (catches thin 3 cm poles)
+        if r < max_occluder_dist:
+            along = dx * ux + dy * uy
+            if along > ROBOT_EXCLUSION_RADIUS_M:
+                perp = abs(dx * uy - dy * ux)
+                if ang_err <= OCCLUSION_CONE_HALF_ANGLE_RAD or perp <= OCCLUSION_CORRIDOR_HALF_WIDTH_M:
+                    return False
+        # 2) Count rays that genuinely pass beyond the remembered centroid within +-4 deg
+        if r >= min_pass_dist and ang_err <= CLEAR_SECTOR_HALF_ANGLE_RAD:
+            clear_rays += 1
+
+    return clear_rays >= MIN_CLEAR_RAYS
 
 
 def _dist_point_segment(p: Point, a: Point, b: Point) -> float:

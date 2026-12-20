@@ -32,6 +32,10 @@ ALLOWED_EXCEPTIONS = {
     "firmware/include/wifi_secrets.example.h",
 }
 PRIVATE_KEY_RE = re.compile(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+HARDCODED_SECRET_PATTERNS = (
+    ("AGV_HARDCODED_TOKEN", re.compile(rb"agv_sec_robot_v\d+_[0-9a-f]{6,}", re.I)),
+    ("AGV_HARDCODED_HMAC", re.compile(rb"agv_hmac_shared_key_v\d+_[0-9a-f]{6,}", re.I)),
+)
 BINARY_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".pdf", ".pth", ".pt", ".onnx", ".npz",
     ".db", ".pgm", ".posegraph", ".data", ".zip", ".mp4", ".pyc", ".ico",
@@ -65,17 +69,20 @@ def main() -> int:
         except OSError:
             continue
         if PRIVATE_KEY_RE.search(raw):
-            key_hits.append(norm)
+            key_hits.append(f"{norm} (PRIVATE KEY HEADER)")
+        for label, pat in HARDCODED_SECRET_PATTERNS:
+            if pat.search(raw):
+                key_hits.append(f"{norm} ({label})")
 
     if bad_files or key_hits:
         print("REPO HYGIENE CHECK FAILED:")
         for f in bad_files:
             print(f"  [FORBIDDEN TRACKED FILE] {f}")
         for f in key_hits:
-            print(f"  [PRIVATE KEY HEADER]     {f}")
+            print(f"  [EMBEDDED SECRET]        {f}")
         return 1
 
-    print(f"REPO HYGIENE CHECK PASSED ({len(tracked)} tracked files verified, 0 sensitive files, 0 private keys).")
+    print(f"REPO HYGIENE CHECK PASSED ({len(tracked)} tracked files verified, 0 sensitive files, 0 embedded secrets).")
     return 0
 
 

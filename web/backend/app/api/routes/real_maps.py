@@ -4,7 +4,9 @@ Commands are queued for web_bridge (GET /ros/real-maps/command) which executes t
 on the Pi and reports back (POST /ros/real-maps/command/{id}/result). web_bridge
 re-checks every safety condition; the checks here only give fast feedback.
 """
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+
+from app.api.routes.fleet import _require_ros_bridge_auth, require_fleet_operator_dep
 
 from app.schemas.real_maps import (
     RealMapCommandResult,
@@ -71,13 +73,13 @@ def get_real_maps():
     return real_map_status()
 
 
-@router.post("/save", status_code=202)
+@router.post("/save", status_code=202, dependencies=[Depends(require_fleet_operator_dep)])
 def save_real_map(data: RealMapSaveRequest, background_tasks: BackgroundTasks):
     _require_bridge("mapping")
     return _enqueue(background_tasks, {"command": "SAVE_SLAM_MAP", **data.model_dump()})
 
 
-@router.post("/load", status_code=202)
+@router.post("/load", status_code=202, dependencies=[Depends(require_fleet_operator_dep)])
 def load_real_map(data: RealMapLoadRequest, background_tasks: BackgroundTasks):
     status = _require_bridge("localization")
     names = {m["name"] for m in status.get("available_maps") or []}
@@ -86,20 +88,20 @@ def load_real_map(data: RealMapLoadRequest, background_tasks: BackgroundTasks):
     return _enqueue(background_tasks, {"command": "LOAD_SLAM_MAP", **data.model_dump()})
 
 
-@router.post("/initial-pose", status_code=202)
+@router.post("/initial-pose", status_code=202, dependencies=[Depends(require_fleet_operator_dep)])
 def set_real_initial_pose(data: RealMapInitialPoseRequest, background_tasks: BackgroundTasks):
     _require_bridge("localization")
     return _enqueue(background_tasks, {"command": "SET_INITIAL_POSE",
                                        "initial_pose": data.model_dump()})
 
 
-@router.get("/command")
+@router.get("/command", dependencies=[Depends(_require_ros_bridge_auth)])
 def claim_real_map_command():
     """Polled by web_bridge on the Pi."""
     return ros_state.claim_map_command()
 
 
-@router.post("/command/{command_id}/result")
+@router.post("/command/{command_id}/result", dependencies=[Depends(_require_ros_bridge_auth)])
 def report_real_map_command(command_id: int, data: RealMapCommandResult,
                             background_tasks: BackgroundTasks):
     if data.id != command_id:
@@ -125,7 +127,7 @@ def _stations_changed(background_tasks, map_name):
                     {"map_name": map_name, "stations": map_station_store.list(map_name)})
 
 
-@router.post("/{map_name}/stations", status_code=201)
+@router.post("/{map_name}/stations", status_code=201, dependencies=[Depends(require_fleet_operator_dep)])
 def create_map_station(map_name: str, data: StationPayload, background_tasks: BackgroundTasks):
     try:
         station = map_station_store.create(map_name, data.model_dump())
@@ -135,7 +137,7 @@ def create_map_station(map_name: str, data: StationPayload, background_tasks: Ba
     return station
 
 
-@router.put("/{map_name}/stations/{station_id}")
+@router.put("/{map_name}/stations/{station_id}", dependencies=[Depends(require_fleet_operator_dep)])
 def update_map_station(map_name: str, station_id: str, data: StationPayload,
                        background_tasks: BackgroundTasks):
     try:
@@ -146,7 +148,7 @@ def update_map_station(map_name: str, station_id: str, data: StationPayload,
     return station
 
 
-@router.delete("/{map_name}/stations/{station_id}")
+@router.delete("/{map_name}/stations/{station_id}", dependencies=[Depends(require_fleet_operator_dep)])
 def delete_map_station(map_name: str, station_id: str, background_tasks: BackgroundTasks):
     try:
         station = map_station_store.delete(map_name, station_id)
