@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from contextlib import asynccontextmanager
@@ -60,6 +61,11 @@ async def lifespan(app):
         # phantom "Online" badges before live telemetry arrives in this session.
         with engine.begin() as conn:
             conn.execute(text("UPDATE robot_status SET online = 0"))
+    if not os.getenv("WRMS_FLEET_API_TOKEN", "").strip():
+        logging.getLogger("wrms.security").warning(
+            "WRMS_FLEET_API_TOKEN is not set: write endpoints are running without token authentication "
+            "(LAN dev mode). Set WRMS_FLEET_API_TOKEN before exposing on untrusted networks."
+        )
     yield
 
 

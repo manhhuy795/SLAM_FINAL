@@ -192,6 +192,14 @@ def update_amr_hardware_telemetry(data: AmrHardwareTelemetryPayload,
 def request_amr_hardware_control(
     data: AmrHardwareControlRequest,
 ):
+    if fleet_coordinator.is_estop_active() and data.action != "ENGAGE_ESTOP":
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Fleet E-STOP is latched; release fleet E-STOP via /api/fleet/estop/release "
+                "before releasing AMR hardware E-STOP or clearing faults."
+            ),
+        )
     return ros_state.enqueue_hardware_command(data.model_dump())
 
 

@@ -36,3 +36,10 @@ def test_optional_firmware_ramp_overrides_are_added_only_when_set():
     assert 'if [[ -n "$FW_RAMP_MPS2" ]]; then HW_FW_ARGS+=' in text
     assert 'if [[ -n "$FW_BREAKAWAY" ]]; then HW_FW_ARGS+=' in text
     assert text.count('"${HW_FW_ARGS[@]}"') == 2
+
+
+def test_start_robot_autoloads_backend_env_without_overwriting_caller_vars():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'if [[ -r "$SCRIPT_DIR/backend.env" ]]; then' in text
+    assert 'if [[ -z "${!_env_key+x}" ]]; then' in text
+    assert text.index('backend.env') < text.index('BACKEND_URL=')

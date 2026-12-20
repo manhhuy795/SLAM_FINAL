@@ -466,6 +466,167 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
         self.assertNotEqual(last_code, "VIA_CENTER")
         self.assertGreaterEqual(dist_to_corridor(last_xy, corridor), LANE_CLEAR_M - 1e-6)
 
+    # --- P0 Regression: Fleet E-STOP latch blocks non-coordinator motion & hardware-unlock routes ---
+    def test_fleet_estop_latch_blocks_ros_goal_task_start_hw_unlock_and_legacy_agv(self):
+        from app.db.database import SessionLocal
+        from app.models.location import Location
+        from app.models.product import Product
+        from app.models.robot import Robot
+        from app.models.task import Task
+        from app.services.navigation import navigation_state
+        from app.services.ros_state import ros_state
+
+        client = TestClient(app)
+        db = SessionLocal()
+        task_id = None
+        try:
+            fleet_coordinator.reset()
+            # Bring AMR bridge + Nav2 + localization online with valid pose
+            amr = db.query(Robot).filter(Robot.robot_type == "AMR", Robot.is_active.is_(True)).first()
+            agv = db.query(Robot).filter(Robot.robot_type == "LINE", Robot.is_active.is_(True)).first()
+            if amr is None:
+                amr = Robot(robot_code="AMR-01", name="AMR-01", robot_type="AMR", is_active=True)
+                db.add(amr)
+                db.flush()
+            if agv is None:
+                agv = Robot(robot_code="LINE-01", name="LINE-01", robot_type="LINE", is_active=True)
+                db.add(agv)
+                db.flush()
+            locs = db.query(Location).filter(Location.is_active.is_(True)).limit(2).all()
+            if len(locs) < 2:
+                loc1 = Location(code="TEST_PICK", name="Test Pick", location_type="PICKUP", x=0.1, y=0.0, yaw=0.0, is_active=True)
+                loc2 = Location(code="TEST_DROP", name="Test Drop", location_type="RACK", x=1.0, y=0.0, yaw=0.0, is_active=True)
+                db.add_all([loc1, loc2])
+                db.flush()
+                locs = [loc1, loc2]
+            prod = db.query(Product).first()
+            if prod is None:
+                prod = Product(sku="TEST-SKU", name="Test Cargo", is_active=True)
+                db.add(prod)
+                db.flush()
+            task = Task(
+                task_code="ESTOP-TEST-001",
+                product_id=prod.id,
+                robot_id=amr.id,
+                pickup_location_id=locs[0].id,
+                dropoff_location_id=locs[1].id,
+                status="WAITING",
+                progress=0,
+                is_paused=False,
+                cancel_requested=False,
+            )
+            db.add(task)
+            db.commit()
+            db.refresh(task)
+            task_id = task.id
+
+            ros_state.set_status({
+                "bridge_online": True,
+                "nav2_online": True,
+                "slam_online": True,
+                "map_status": "RECEIVED",
+                "lidar_online": True,
+                "localization_available": True,
+                "tf_available": True,
+            })
+            ros_state.set_pose({"robot_id": amr.id, "frame_id": "map", "x": 0.0, "y": 0.0, "yaw": 0.0})
+            navigation_state.set_nav2_online(True)
+            # Clear any leftover active nav goal
+            if navigation_state.get_status().get("state") in {"SENDING", "NAVIGATING"}:
+                navigation_state.create_cancel(force_clear=True)
+
+            with patch.dict(
+                os.environ,
+                {
+                    "WRMS_FLEET_API_TOKEN": "op-secret",
+                    "WRMS_ADMIN_TOKEN": "adm-secret",
+                    "WRMS_AGV_ENABLE_COMMANDS": "1",
+                },
+            ):
+                op_headers = {"X-Fleet-Token": "op-secret"}
+                ros_headers = {"X-Ros-Token": "op-secret"}
+
+                # Engage fleet E-STOP latch
+                estop_resp = client.post("/api/fleet/estop", headers=op_headers)
+                self.assertEqual(estop_resp.status_code, 200)
+                self.assertTrue(fleet_coordinator.is_estop_active())
+                # Drain the queued ENGAGE_ESTOP hardware command
+                _ = client.get("/api/ros/hardware/command", headers=ros_headers)
+
+                # 1. Direct Nav2 goal bypass MUST be blocked with 409
+                r_goal = client.post(
+                    "/api/ros/navigation/goal",
+                    json={"x": 0.9, "y": 0.0, "yaw": 0.0},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_goal.status_code, 409)
+                self.assertNotIn(navigation_state.get_status().get("state"), {"SENDING", "NAVIGATING"})
+                self.assertIsNone(navigation_state.claim_pending())
+
+                # 2. Task start bypass MUST be blocked with 409 and task stays WAITING
+                r_task = client.patch(f"/api/tasks/{task_id}/start", headers=op_headers)
+                self.assertEqual(r_task.status_code, 409)
+                db.expire_all()
+                self.assertEqual(db.get(Task, task_id).status, "WAITING")
+                self.assertNotIn(navigation_state.get_status().get("state"), {"SENDING", "NAVIGATING"})
+
+                # 3. Direct AMR hardware unlock/arm bypass MUST be blocked with 409; ENGAGE_ESTOP stays 200
+                r_rel = client.post(
+                    "/api/ros/hardware/control",
+                    json={"action": "RELEASE_ESTOP"},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_rel.status_code, 409)
+                r_arm = client.post(
+                    "/api/ros/hardware/control",
+                    json={"action": "CLEAR_FAULT_AND_ARM"},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_arm.status_code, 409)
+                r_eng = client.post(
+                    "/api/ros/hardware/control",
+                    json={"action": "ENGAGE_ESTOP"},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_eng.status_code, 200)
+                self.assertEqual(client.get("/api/ros/hardware/command", headers=ros_headers).json().get("action"), "ENGAGE_ESTOP")
+
+                # 4. Legacy /api/agv/{code}/command motion bypass MUST be blocked with 409; stop stays allowed
+                r_agv_start = client.post(
+                    f"/api/agv/{agv.robot_code}/command",
+                    json={"action": "start"},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_agv_start.status_code, 409)
+                r_agv_stop = client.post(
+                    f"/api/agv/{agv.robot_code}/command",
+                    json={"action": "stop"},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_agv_stop.status_code, 200)
+
+                # 5. Releasing via /api/fleet/estop/release restores normal goal dispatch
+                r_unlatch = client.post("/api/fleet/estop/release", headers=op_headers)
+                self.assertEqual(r_unlatch.status_code, 200)
+                self.assertFalse(fleet_coordinator.is_estop_active())
+                r_goal_ok = client.post(
+                    "/api/ros/navigation/goal",
+                    json={"x": 0.9, "y": 0.0, "yaw": 0.0},
+                    headers=op_headers,
+                )
+                self.assertEqual(r_goal_ok.status_code, 200)
+                self.assertEqual(r_goal_ok.json().get("state"), "SENDING")
+        finally:
+            if navigation_state.get_status().get("state") in {"SENDING", "NAVIGATING"}:
+                navigation_state.create_cancel(force_clear=True)
+            fleet_coordinator.reset()
+            if task_id is not None:
+                t_obj = db.get(Task, task_id)
+                if t_obj is not None:
+                    db.delete(t_obj)
+                    db.commit()
+            db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
