@@ -109,17 +109,68 @@ class SharedLidarMapTests(unittest.TestCase):
     def test_auto_clears_obstacle_after_5_clear_in_range_scans(self):
         smap = SharedLidarObstacleMap()
         pts = _cluster_around(0.728, 0.40)
+        amr_xy = (0.18, 0.24)
         for i in range(3):
-            smap.ingest_lidar_points_agv_frame(pts, amr_xy=(0.18, 0.24), now=1.0 + i * 0.3)
+            smap.ingest_lidar_points_agv_frame(pts, amr_xy=amr_xy, now=1.0 + i * 0.3)
         self.assertIn("HOME-CENTER", smap.get_blocked_edges())
 
-        # Obstacle removed; AMR-01 observes clearly for 5 scans -> auto-clears
+        # Realistic clear scan: rays pass through former obstacle (0.728, 0.40) to far arena walls
+        clear_wall_scan = [
+            (1.52, 0.62), (1.52, 0.65), (1.52, 0.60),
+            (1.52, 0.80), (1.52, 1.20), (-0.08, 0.50), (0.70, 1.70),
+        ]
         for i in range(4):
-            smap.ingest_lidar_points_agv_frame([], amr_xy=(0.18, 0.24), now=5.0 + i * 0.3)
+            smap.ingest_lidar_points_agv_frame(clear_wall_scan, amr_xy=amr_xy, now=5.0 + i * 0.3)
             self.assertIn("HOME-CENTER", smap.get_blocked_edges())
-        changed = smap.ingest_lidar_points_agv_frame([], amr_xy=(0.18, 0.24), now=6.5)
+        changed = smap.ingest_lidar_points_agv_frame(clear_wall_scan, amr_xy=amr_xy, now=6.5)
         self.assertTrue(changed)
         self.assertNotIn("HOME-CENTER", smap.get_blocked_edges())
+
+    def test_empty_dropout_scans_never_clear_remembered_obstacles(self):
+        smap = SharedLidarObstacleMap()
+        amr_xy = (0.18, 0.24)
+        for i in range(3):
+            smap.ingest_lidar_points_agv_frame(_cluster_around(0.728, 0.40), amr_xy=amr_xy, now=1.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+        # 10 consecutive empty scans (LD14 USB dropout) must NEVER clear the obstacle
+        for i in range(10):
+            smap.ingest_lidar_points_agv_frame([], amr_xy=amr_xy, now=5.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+    def test_agv_exclusion_disk_near_obstacle_never_clears_blocked_edge(self):
+        smap = SharedLidarObstacleMap()
+        amr_xy = (0.18, 0.24)
+        obstacle_xy = (0.728, 0.40)
+        for i in range(3):
+            smap.ingest_lidar_points_agv_frame(_cluster_around(*obstacle_xy), amr_xy=amr_xy, now=1.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+        # LINE-01 approaches within <= 0.28 m of obstacle -> exclusion radius suppresses obstacle points,
+        # yet clear rays behind must NOT erase the obstacle while AGV is masking that edge.
+        agv_near = (0.728, 0.22)
+        clear_wall_scan = [
+            (1.52, 0.62), (1.52, 0.65), (1.52, 0.60),
+            (1.52, 0.80), (1.52, 1.20), (-0.08, 0.50),
+        ] + _cluster_around(*obstacle_xy)
+        for i in range(8):
+            smap.ingest_lidar_points_agv_frame(clear_wall_scan, amr_xy=amr_xy, agv_xy=agv_near, now=5.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+    def test_occluded_sector_never_clears_remembered_obstacle(self):
+        smap = SharedLidarObstacleMap()
+        amr_xy = (0.18, 0.24)
+        for i in range(3):
+            smap.ingest_lidar_points_agv_frame(_cluster_around(0.728, 0.40), amr_xy=amr_xy, now=1.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+        # Only returns in opposite sectors (behind AMR) + closer occluder at 0.30 m -> no ray past (0.728, 0.40)
+        occluded_scan = [
+            (0.42, 0.31), (0.43, 0.32), (-0.08, 0.20), (-0.08, 0.40), (0.10, -0.05), (0.15, 1.70),
+        ]
+        for i in range(8):
+            smap.ingest_lidar_points_agv_frame(occluded_scan, amr_xy=amr_xy, now=5.0 + i * 0.3)
+        self.assertIn("HOME-CENTER", smap.get_blocked_edges())
 
     def test_fleet_coordinator_chains_agv_detour_hops_end_to_end(self):
         nav = NavigationState()

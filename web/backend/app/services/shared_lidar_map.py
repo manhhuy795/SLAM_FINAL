@@ -8,11 +8,12 @@ Static obstacle filtering:
   - Rejects points outside the active arena track envelope (arena perimeter walls).
   - Excludes points inside a circular footprint around AMR-01 and LINE-01 so neither robot's
     own chassis is mistaken for an obstacle on an edge.
-  - Uses temporal persistence (requires >= ``MIN_CONFIRM_SCANS`` consecutive detections within
-    the confirmation window) so brief noise or a passing person does not trigger a false block.
-  - Retains confirmed static obstacles in memory even after AMR-01 drives away, and auto-clears
-    an edge once AMR-01 has clear line-of-sight scans over that edge for ``CLEAR_SCANS`` frames
-    (or when the operator clicks Reset).
+  - Uses temporal persistence (requires >= ``MIN_CONFIRM_SCANS`` consecutive detections)
+    so brief sensor noise does not trigger a false block.
+  - Retains confirmed static obstacles in memory across empty/degraded scans (e.g. LD14 USB
+    dropout) and while either robot's exclusion disk masks the obstacle; only auto-clears an
+    edge after ``CLEAR_SCANS_REQUIRED`` valid scans that confirm unobstructed rays passing past
+    the remembered obstacle centroid (or when the operator explicitly clears obstacles).
 
 Routing:
   - Runs Dijkstra over the 8 undirected edges of ``WAREHOUSE_ROUNDED_1455_1625`` skipping
@@ -118,9 +119,44 @@ OUTER_STATION_EXCLUSION_M = 0.12   # avoid false trips from station walls/props 
 ENVELOPE_MARGIN_M = 0.02           # clip points outside [-0.02, W+0.02] x [-0.02, H+0.02] (arena walls)
 MIN_CLUSTER_POINTS = 3             # minimum LiDAR hits on an edge in a single scan to count as blocked
 MIN_CONFIRM_SCANS = 3              # consecutive hit scans needed to confirm a static obstacle
-CLEAR_SCANS_REQUIRED = 5           # consecutive clear in-range scans needed to auto-clear an edge
+CLEAR_SCANS_REQUIRED = 5           # consecutive clear, unoccluded, unmasked scans needed to auto-clear
+MIN_VALID_SCAN_POINTS = 5          # empty / degraded dropout scans never clear remembered obstacles
+CLEAR_SECTOR_HALF_ANGLE_RAD = math.radians(15.0)  # angular cone toward stored centroid to verify pass-through ray
+CLEAR_RAY_PASS_MARGIN_M = 0.08     # ray must reach at least (dist_to_centroid - margin) to prove no occlusion
+CLEAR_ROBOT_MASK_RADIUS_M = ROBOT_EXCLUSION_RADIUS_M + EDGE_BLOCK_HALF_WIDTH_M  # 0.44 m around centroid
+CLEAR_EDGE_MASK_RADIUS_M = ROBOT_EXCLUSION_RADIUS_M + 0.08                      # 0.36 m around edge polyline
 LIDAR_OBSERVATION_RANGE_M = 2.50   # LD14 covers full 1.45x1.62 m arena diagonal (2.18 m) to auto-clear stale edges
 MAX_DISPLAY_OBSTACLE_POINTS = 60   # capped sample of obstacle hits sent to Web UI
+
+
+def _angle_diff(a: float, b: float) -> float:
+    return abs(math.atan2(math.sin(a - b), math.cos(a - b)))
+
+
+def _has_clear_ray_past_point(
+    observer_xy: Point,
+    target_xy: Point,
+    scan_points: Sequence[Point],
+) -> bool:
+    """True iff at least one finite LiDAR return lies in the angular cone toward ``target_xy``
+    and reaches at least ``dist(observer_xy, target_xy) - CLEAR_RAY_PASS_MARGIN_M`` (proving
+    the sector is actively scanned and not occluded by a closer obstacle)."""
+    target_dx = target_xy[0] - observer_xy[0]
+    target_dy = target_xy[1] - observer_xy[1]
+    target_dist = math.hypot(target_dx, target_dy)
+    if target_dist < 0.05:
+        return False
+    target_ang = math.atan2(target_dy, target_dx)
+    min_pass_dist = max(0.0, target_dist - CLEAR_RAY_PASS_MARGIN_M)
+    for px, py in scan_points:
+        dx = px - observer_xy[0]
+        dy = py - observer_xy[1]
+        r = math.hypot(dx, dy)
+        if r < min_pass_dist:
+            continue
+        if _angle_diff(math.atan2(dy, dx), target_ang) <= CLEAR_SECTOR_HALF_ANGLE_RAD:
+            return True
+    return False
 
 
 def _dist_point_segment(p: Point, a: Point, b: Point) -> float:
@@ -290,9 +326,11 @@ class SharedLidarObstacleMap:
             AGV_GRAPH_NODES["DE_DO_3"],
         )
 
+        finite_points: List[Point] = []
         for px, py in agv_points:
             if not (math.isfinite(px) and math.isfinite(py)):
                 continue
+            finite_points.append((px, py))
             # 1) Clip exterior wall returns outside arena track envelope
             if (
                 px < -ENVELOPE_MARGIN_M
@@ -313,6 +351,10 @@ class SharedLidarObstacleMap:
             for edge in AGV_GRAPH_EDGES:
                 if _dist_point_polyline((px, py), edge["polyline"]) <= EDGE_BLOCK_HALF_WIDTH_M:
                     edge_hits[edge["id"]].append((px, py))
+
+        # Fail-safe: empty or severely degraded LiDAR scan (e.g. LD14 USB dropout) must NEVER
+        # clear remembered static obstacles.
+        scan_valid_for_clear = len(finite_points) >= MIN_VALID_SCAN_POINTS
 
         display_pts: List[Tuple[float, float]] = []
         for edge in AGV_GRAPH_EDGES:
@@ -335,16 +377,33 @@ class SharedLidarObstacleMap:
                 display_pts.extend(hits[:8])
             else:
                 self._edge_hit_streak[eid] = 0
-                # Only auto-clear a remembered static obstacle if AMR-01 is close enough to observe it
-                # AND neither robot is currently sitting on that edge hiding the obstacle.
+                # Fail-safe auto-clear: require a healthy non-empty scan, neither robot masking
+                # the remembered obstacle with its exclusion disk, AND an unobstructed LiDAR ray
+                # reaching past the remembered obstacle centroid.
                 if eid in self._lidar_blocked:
-                    mid = _edge_midpoint(edge)
-                    in_range = amr_xy is None or math.hypot(amr_xy[0] - mid[0], amr_xy[1] - mid[1]) <= LIDAR_OBSERVATION_RANGE_M
-                    if in_range:
+                    if not scan_valid_for_clear:
+                        self._edge_clear_streak[eid] = 0
+                        continue
+                    meta = self._lidar_blocked[eid]
+                    c_xy = tuple(meta["centroid"]) if meta.get("centroid") else _edge_midpoint(edge)
+                    agv_masks = agv_xy is not None and (
+                        math.hypot(agv_xy[0] - c_xy[0], agv_xy[1] - c_xy[1]) <= CLEAR_ROBOT_MASK_RADIUS_M
+                        or _dist_point_polyline(agv_xy, edge["polyline"]) <= CLEAR_EDGE_MASK_RADIUS_M
+                    )
+                    amr_masks = amr_xy is not None and (
+                        math.hypot(amr_xy[0] - c_xy[0], amr_xy[1] - c_xy[1]) <= CLEAR_EDGE_MASK_RADIUS_M
+                    )
+                    in_range = amr_xy is not None and (
+                        math.hypot(amr_xy[0] - c_xy[0], amr_xy[1] - c_xy[1]) <= LIDAR_OBSERVATION_RANGE_M
+                    )
+                    ray_clear = in_range and _has_clear_ray_past_point(amr_xy, c_xy, finite_points)
+                    if ray_clear and not agv_masks and not amr_masks:
                         self._edge_clear_streak[eid] += 1
                         if self._edge_clear_streak[eid] >= CLEAR_SCANS_REQUIRED:
                             self._lidar_blocked.pop(eid, None)
                             self._edge_clear_streak[eid] = 0
+                    else:
+                        self._edge_clear_streak[eid] = 0
 
         if display_pts:
             step = max(1, len(display_pts) // MAX_DISPLAY_OBSTACLE_POINTS)

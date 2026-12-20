@@ -1,6 +1,12 @@
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+
+from app.api.routes.fleet import (
+    _require_fleet_operator_auth,
+    _require_ros_bridge_auth,
+    require_fleet_operator_dep,
+)
 
 from app.db.deps import get_db
 from app.models.location import Location
@@ -52,7 +58,7 @@ def get_ros_state():
     return ros_state.get_status()
 
 
-@router.post("/state")
+@router.post("/state", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_ros_state(
     data: RosStatusPayload,
     background_tasks: BackgroundTasks,
@@ -86,7 +92,7 @@ def get_ros_map():
     return ros_state.get_map()
 
 
-@router.post("/map")
+@router.post("/map", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_ros_map(
     data: RosMapPayload,
     background_tasks: BackgroundTasks,
@@ -113,7 +119,7 @@ def get_ros_scan_points():
     return ros_state.get_scan_points()
 
 
-@router.post("/scan-points")
+@router.post("/scan-points", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_ros_scan_points(
     data: RosScanPointsPayload,
     background_tasks: BackgroundTasks,
@@ -133,7 +139,7 @@ def update_ros_scan_points(
     return payload
 
 
-@router.post("/pose")
+@router.post("/pose", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_ros_pose(
     data: RosPosePayload,
     background_tasks: BackgroundTasks,
@@ -170,7 +176,7 @@ def get_amr_hardware_telemetry(robot_id: int, source: str = "HARDWARE",
     return ros_state.get_amr_telemetry(robot_id, source)
 
 
-@router.post("/hardware-telemetry")
+@router.post("/hardware-telemetry", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_amr_hardware_telemetry(data: AmrHardwareTelemetryPayload,
                                   background_tasks: BackgroundTasks,
                                   db: Session = Depends(get_db)):
@@ -182,8 +188,10 @@ def update_amr_hardware_telemetry(data: AmrHardwareTelemetryPayload,
     return payload
 
 
-@router.post("/hardware/control")
-def request_amr_hardware_control(data: AmrHardwareControlRequest):
+@router.post("/hardware/control", dependencies=[Depends(require_fleet_operator_dep)])
+def request_amr_hardware_control(
+    data: AmrHardwareControlRequest,
+):
     return ros_state.enqueue_hardware_command(data.model_dump())
 
 
@@ -192,7 +200,7 @@ def claim_amr_hardware_command():
     return ros_state.claim_hardware_command()
 
 
-@router.post("/navigation/goal")
+@router.post("/navigation/goal", dependencies=[Depends(require_fleet_operator_dep)])
 def create_navigation_goal(
     data: NavigationGoal,
     background_tasks: BackgroundTasks,
@@ -259,7 +267,10 @@ def create_navigation_goal(
 def cancel_navigation(
     background_tasks: BackgroundTasks,
     force: bool = False,
+    x_fleet_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
 ):
+    _require_fleet_operator_auth(x_fleet_token, authorization, require_admin=bool(force))
     try:
         status = navigation_state.create_cancel(force_clear=force)
     except ValueError as error:

@@ -21,6 +21,7 @@ import {
   getFleetState,
   getInventory,
   getOpsState,
+  releaseFleetEstop,
   sendFleetAmrCommand,
   startPickingTrip,
   triggerFleetEstop,
@@ -205,16 +206,29 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
             <span className="fleet-status-label">Khoảng cách 2 xe · Chống va chạm 4 lớp</span>
             <strong className="fleet-status-distance mono">{formatPeerDistance(fleet.peer_distance_m)}</strong>
           </div>
-          <button
-            type="button"
-            className="fleet-estop-button"
-            disabled={urgentBusyKey === 'fleet_estop'}
-            title="Dừng khẩn cấp cả AMR-01 và LINE-01 (luôn khả dụng kể cả khi có lệnh khác đang chờ)"
-            onClick={() => runUrgent('fleet_estop', () => triggerFleetEstop())}
-          >
-            <OctagonAlert size={16} aria-hidden="true" />
-            {urgentBusyKey === 'fleet_estop' ? 'Đang dừng…' : 'E-STOP toàn đội'}
-          </button>
+          {fleet.estop_status?.active ? (
+            <button
+              type="button"
+              className="primary-button"
+              disabled={urgentBusyKey === 'fleet_estop_release'}
+              title="Mở khóa chốt E-STOP toàn đội để cho phép điều khiển lại AMR-01 và LINE-01"
+              onClick={() => runUrgent('fleet_estop_release', () => releaseFleetEstop())}
+            >
+              <Unlock size={16} aria-hidden="true" />
+              {urgentBusyKey === 'fleet_estop_release' ? 'Đang mở khóa…' : 'Mở khóa E-STOP'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="fleet-estop-button"
+              disabled={urgentBusyKey === 'fleet_estop'}
+              title="Dừng khẩn cấp cả AMR-01 và LINE-01 (luôn khả dụng kể cả khi có lệnh khác đang chờ)"
+              onClick={() => runUrgent('fleet_estop', () => triggerFleetEstop())}
+            >
+              <OctagonAlert size={16} aria-hidden="true" />
+              {urgentBusyKey === 'fleet_estop' ? 'Đang dừng…' : 'E-STOP toàn đội'}
+            </button>
+          )}
         </div>
         <p className="fleet-status-text">{alert.text}</p>
 

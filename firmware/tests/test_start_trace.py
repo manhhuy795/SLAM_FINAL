@@ -101,8 +101,8 @@ class StartTraceTest(unittest.TestCase):
                     self.assertEqual(list(csv.DictReader(f))[0]["invalid"],"139")
         link=Mock()
         link.query.side_effect=[tel,idle,tool.Rejected("NACK,91,GET_SELECTOR")]
-        with self.assertRaises(tool.Rejected):
-            tool.encoder_edge_session(link,100,"both","unused")
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(tool.Rejected):
+            tool.encoder_edge_session(link,100,"both",directory)
         link.send.assert_not_called()
 
     def test_encoder_capture_reorders_wrapping_edges_and_keeps_ties(self):
@@ -144,8 +144,8 @@ class StartTraceTest(unittest.TestCase):
     def test_encoder_capture_refuses_moving_telemetry_before_start(self):
         link=Mock()
         link.query.return_value=["TEL","1",".05","0","0","0","0","0","0","0","0","NONE","12","0","1000","0","0"]
-        with self.assertRaisesRegex(RuntimeError,"E-stop ON"):
-            tool.encoder_capture_session(link,"left",100,"unused")
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(RuntimeError,"E-stop ON"):
+            tool.encoder_capture_session(link,"left",100,directory)
         link.send.assert_not_called()
 
     def test_encoder_matrix_is_readonly_and_reports_pcnt_errors(self):

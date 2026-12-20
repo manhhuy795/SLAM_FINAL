@@ -4,10 +4,10 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app.api.routes.fleet import _push_agv_ws_command
+from app.api.routes.fleet import _push_agv_ws_command, require_fleet_operator_dep
 from app.services.fleet_coordinator import fleet_coordinator
 from app.services.fleet_test_runner import FleetTestError, ScenarioId, fleet_test_runner
 from app.services.realtime import manager, queue_broadcast
@@ -56,8 +56,11 @@ def get_fleet_test_state():
     return fleet_test_runner.get_state()
 
 
-@router.post("/start")
-async def start_fleet_test(data: StartFleetTestRequest, background_tasks: BackgroundTasks):
+@router.post("/start", dependencies=[Depends(require_fleet_operator_dep)])
+async def start_fleet_test(
+    data: StartFleetTestRequest,
+    background_tasks: BackgroundTasks,
+):
     loop = asyncio.get_running_loop()
     try:
         run = fleet_test_runner.start(
@@ -73,8 +76,11 @@ async def start_fleet_test(data: StartFleetTestRequest, background_tasks: Backgr
     return {"status": "started", "run": run, "state": fleet_test_runner.get_state()}
 
 
-@router.post("/stop")
-def stop_fleet_test(data: StopFleetTestRequest, background_tasks: BackgroundTasks):
+@router.post("/stop", dependencies=[Depends(require_fleet_operator_dep)])
+def stop_fleet_test(
+    data: StopFleetTestRequest,
+    background_tasks: BackgroundTasks,
+):
     res = fleet_test_runner.stop(engage_estop=data.engage_estop)
     queue_broadcast(background_tasks, "FLEET_TEST_UPDATED", fleet_test_runner.get_state())
     queue_broadcast(background_tasks, "FLEET_STATUS_UPDATED", fleet_coordinator.get_state())

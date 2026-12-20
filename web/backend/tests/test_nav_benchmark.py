@@ -229,14 +229,51 @@ def test_old_csv_without_measurement_columns_still_loads(tmp_path):
     assert rows[0]["map_odom_base_jump_cm"] is None and rows[0]["recovery_reasons"] is None
 
 
+def test_legacy_and_v2_arrivals_csv_schema_roundtrip(tmp_path):
+    """Always-running synthetic test covering legacy & v2 CSV schemas (independent of local logs/)."""
+    from app.services.nav_benchmark import compute_benchmark_metrics, load_rows_from_csv
+
+    legacy_csv = tmp_path / "legacy_arrivals.csv"
+    legacy_csv.write_text(
+        "Index,Station,Stage,State,Target_X,Target_Y,Actual_X,Actual_Y,dX_cm,dY_cm,Err_cm,Time_s,Recoveries\n"
+        "1,DE_DO_2,Thuận 4 kệ (1/3),SUCCEEDED,0.990,0.690,1.002,0.681,1.2,-0.9,1.5,10.5,0\n"
+        "2,DE_DO_1,Thuận 4 kệ (1/3),SUCCEEDED,1.780,-0.120,1.795,-0.105,1.5,1.5,2.1,11.2,1\n",
+        encoding="utf-8",
+    )
+    rows_old = load_rows_from_csv(legacy_csv)
+    assert len(rows_old) == 2
+    assert rows_old[0]["station"] == "DE_DO_2"
+    assert rows_old[0]["map_odom_tf_jump_cm"] is None
+    assert rows_old[0]["map_odom_base_jump_cm"] is None
+    assert compute_benchmark_metrics(rows_old)["overall"]["total_legs"] == 2
+
+    v2_csv = tmp_path / "v2_arrivals.csv"
+    v2_csv.write_text(
+        "Index,Station,Stage,State,Target_X,Target_Y,Actual_X,Actual_Y,dX_cm,dY_cm,Err_cm,Time_s,Recoveries,"
+        "MapOdom_Jump_cm,MapOdom_Jump_deg,MapOdom_Drift_2s_cm\n"
+        "1,DE_DO_2,Thuận 4 kệ (1/3),SUCCEEDED,0.990,0.690,1.000,0.680,1.0,-1.0,1.41,10.0,0,14.03,5.59,9.31\n",
+        encoding="utf-8",
+    )
+    rows_v2 = load_rows_from_csv(v2_csv)
+    assert len(rows_v2) == 1
+    assert rows_v2[0]["map_odom_tf_jump_cm"] == 14.03
+    assert rows_v2[0]["map_odom_tf_jump_deg"] == 5.59
+    assert rows_v2[0]["map_odom_tf_drift_2s_cm"] == 9.31
+    assert rows_v2[0]["map_odom_base_jump_cm"] is None
+    assert rows_v2[0]["odom_travel_cm"] is None
+    assert rows_v2[0]["recovery_reasons"] is None
+    assert compute_benchmark_metrics(rows_v2)["overall"]["succeeded"] == 1
+
+
 def test_real_saved_csvs_221437_and_235002_load_cleanly():
+    import pytest
     from app.services.nav_benchmark import REPO_ROOT, compute_benchmark_metrics, load_rows_from_csv
 
     csv_221437 = REPO_ROOT / "logs" / "benchmarks" / "nav_20261209_221437_SUITE_ALL_X3" / "arrivals.csv"
     csv_235002 = REPO_ROOT / "logs" / "benchmarks" / "nav_20261209_235002_SUITE_ALL_X3" / "arrivals.csv"
 
-    assert csv_221437.is_file(), f"Expected legacy fixture: {csv_221437}"
-    assert csv_235002.is_file(), f"Expected v2 fixture: {csv_235002}"
+    if not (csv_221437.is_file() and csv_235002.is_file()):
+        pytest.skip("Optional local Dec-09 benchmark logs are excluded via .gitignore in clean clones")
 
     rows_old = load_rows_from_csv(csv_221437)
     assert len(rows_old) == 78
