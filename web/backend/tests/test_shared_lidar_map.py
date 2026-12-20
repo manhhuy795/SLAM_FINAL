@@ -172,6 +172,49 @@ class SharedLidarMapTests(unittest.TestCase):
             smap.ingest_lidar_points_agv_frame(occluded_scan, amr_xy=amr_xy, now=5.0 + i * 0.3)
         self.assertIn("HOME-CENTER", smap.get_blocked_edges())
 
+    def test_narrow_3cm_pole_occluder_on_line_of_sight_never_false_clears(self):
+        """Regression for 360-deg ray-cast probe with thin r=3cm, 8cm, 15cm occluders."""
+        import math
+
+        amr_xy = (0.18, 0.24)
+        obstacle_xy = (0.728, 0.812)  # CENTER
+        # Midpoint along line of sight from AMR to CENTER (~0.40 m from AMR)
+        occ_xy = (0.454, 0.526)
+        wall_r = 2.0
+
+        for occ_radius in (0.03, 0.08, 0.15):
+            with self.subTest(occ_radius_m=occ_radius):
+                smap = SharedLidarObstacleMap()
+                for i in range(3):
+                    smap.ingest_lidar_points_agv_frame(_cluster_around(*obstacle_xy), amr_xy=amr_xy, now=1.0 + i * 0.3)
+                self.assertIn("HOME-CENTER", smap.get_blocked_edges())
+
+                # Full 360-deg 1-deg ray-cast where pole at occ_xy shadows CENTER (so CENTER returns 0 hits),
+                # while rays right next to the pole pass through to the far arena wall!
+                raycast_pts = []
+                for deg in range(360):
+                    rad = math.radians(deg)
+                    dx, dy = math.cos(rad), math.sin(rad)
+                    # Ray-circle intersection with occluder pole
+                    fx, fy = amr_xy[0] - occ_xy[0], amr_xy[1] - occ_xy[1]
+                    b = 2.0 * (fx * dx + fy * dy)
+                    c = fx * fx + fy * fy - occ_radius * occ_radius
+                    disc = b * b - 4.0 * c
+                    hit_r = wall_r
+                    if disc >= 0.0:
+                        t = (-b - math.sqrt(disc)) / 2.0
+                        if t > 0.05:
+                            hit_r = min(hit_r, t)
+                    raycast_pts.append((amr_xy[0] + hit_r * dx, amr_xy[1] + hit_r * dy))
+
+                for i in range(8):
+                    smap.ingest_lidar_points_agv_frame(raycast_pts, amr_xy=amr_xy, now=5.0 + i * 0.3)
+                self.assertIn(
+                    "HOME-CENTER",
+                    smap.get_blocked_edges(),
+                    f"Occluder r={occ_radius} m caused false-clear!",
+                )
+
     def test_fleet_coordinator_chains_agv_detour_hops_end_to_end(self):
         nav = NavigationState()
         nav.set_nav2_online(True)

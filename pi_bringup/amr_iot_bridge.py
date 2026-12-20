@@ -470,11 +470,17 @@ class AMRIoTBridgeNode(Node):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ROS 2 <-> AGV_IoT (:5000) WebSocket bridge for AMR_01")
-    parser.add_argument("--server", default=os.getenv("AGV_IOT_WS_URL", "ws://192.168.1.111:5000/ws/amr"))
-    parser.add_argument("--token", default=os.getenv("AGV_DEVICE_TOKEN", "agv_sec_robot_v2_7f8a9b"))
-    parser.add_argument("--hmac-secret", default=os.getenv("AGV_HMAC_SECRET", "agv_hmac_shared_key_v2_9d8e7f6a5b4c"))
+    parser.add_argument("--server", default=os.getenv("AGV_IOT_WS_URL", "ws://127.0.0.1:5000/ws/amr"))
+    parser.add_argument("--token", default=os.getenv("AGV_DEVICE_TOKEN", ""))
+    parser.add_argument("--hmac-secret", default=os.getenv("AGV_HMAC_SECRET", ""))
     parser.add_argument("--robot-id", default=os.getenv("AMR_ROBOT_ID", "AMR_01"))
     args = parser.parse_args()
+
+    if not args.token or not args.hmac_secret:
+        raise SystemExit(
+            "ERROR: Missing AGV credentials. Set AGV_DEVICE_TOKEN and AGV_HMAC_SECRET "
+            "via environment (e.g. pi_bringup/backend.env) or --token / --hmac-secret."
+        )
 
     rclpy.init()
     node = AMRIoTBridgeNode(args.server, args.token, args.hmac_secret, args.robot_id)

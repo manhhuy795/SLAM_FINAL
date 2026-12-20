@@ -1413,11 +1413,11 @@ class FleetCoordinator:
         act = (action or "").strip().lower()
         with self._lock:
             if act in ("goto_station", "goto", "dispatch"):
-                if self._estop_state.get("active") and not force:
+                if self._estop_state.get("active"):
                     return 409, {
                         "status": "blocked_estop",
                         "blocked": True,
-                        "message": "E-STOP toàn đội đang khóa — hãy mở khóa E-STOP trước khi điều khiển AMR-01.",
+                        "message": "E-STOP toàn đội đang chốt khóa — không thể vượt qua kể cả với force=true; hãy mở khóa qua /api/fleet/estop/release.",
                     }, None
                 st = (station or "").strip().upper()
                 if st not in AMR_STATION_COORDS and st != "HOME_STANDBY":
@@ -1503,7 +1503,12 @@ class FleetCoordinator:
                 }, nav_status
 
             if act in ("release_estop", "unlock"):
-                self._estop_state["active"] = False
+                if self._estop_state.get("active"):
+                    return 409, {
+                        "status": "blocked_estop",
+                        "blocked": True,
+                        "message": "E-STOP toàn đội đang chốt khóa — hãy mở khóa bằng /api/fleet/estop/release (lệnh mở riêng từng robot không thể gỡ chốt toàn đội).",
+                    }, None
                 self.ros_state.enqueue_hardware_command({"action": "RELEASE_ESTOP"})
                 return 200, {"status": "success", "message": "Đã gửi lệnh mở khóa E-STOP AMR-01"}, None
 
@@ -1521,20 +1526,17 @@ class FleetCoordinator:
                 cmd = self._queue_agv_cmd("STOP", reason="operator_stop")
                 return 200, {"status": "success", "message": "Đã gửi lệnh dừng khẩn cấp AGV_Ver2", "command": cmd}
 
-            if act in ("start", "release_estop", "unlock"):
-                self._estop_state["active"] = False
-                if act == "start":
-                    cmd = self._queue_agv_cmd("START", reason="operator_start", allow_override_stop=True)
-                    return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
-                return 200, {"status": "success", "message": "Đã mở khóa E-STOP toàn đội cho AGV_Ver2"}
-
-            if self._estop_state.get("active") and not force:
+            if self._estop_state.get("active"):
                 return 409, {
                     "status": "blocked_estop",
                     "blocked": True,
-                    "message": "E-STOP toàn đội đang khóa — không thể phát lệnh di chuyển AGV_Ver2 cho tới khi mở khóa E-STOP.",
+                    "message": "E-STOP toàn đội đang chốt khóa — không thể phát lệnh AGV_Ver2 (kể cả force=true) cho tới khi mở khóa qua /api/fleet/estop/release.",
                     "pending_command": self.pending_agv_command,
                 }
+
+            if act == "start":
+                cmd = self._queue_agv_cmd("START", reason="operator_start", allow_override_stop=True)
+                return 200, {"status": "success", "message": "Đã gửi lệnh START cho AGV_Ver2", "command": cmd}
 
             direct_cmds = {
                 "reset_odom": ("RESET_ODOM", "Đã gửi lệnh đặt lại Odometry AGV_Ver2"),
@@ -1704,6 +1706,15 @@ class FleetCoordinator:
             msg = f"Đã nhận lệnh AGV_Ver2 → {st} (chờ AMR-01 bước khỏi làn rồi chạy thẳng không phanh giữa đường)"
         else:
             cmd = self._queue_agv_cmd(f"GO_TO:{st}", station=st, reason="shared_map_detour" if detour_info or _from_detour else "operator_goto")
+            if cmd.get("cmd") == "STOP":
+                self.agv_target_station = ""
+                self.agv_detour_route = None
+                return 409, {
+                    "status": "blocked_unacked_stop",
+                    "blocked": True,
+                    "message": "Lệnh dừng khẩn cấp STOP trước đó chưa được AGV_Ver2 xác nhận ACK — từ chối lệnh di chuyển mới.",
+                    "command": cmd,
+                }
             if detour_info is not None:
                 route_str = " → ".join(detour_info["full_path"])
                 msg = f"Né vật cản LiDAR ({', '.join(detour_info['avoided_edges'])}) — AGV_Ver2 tự đi vòng: {route_str}"

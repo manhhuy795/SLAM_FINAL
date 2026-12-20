@@ -195,7 +195,7 @@ def request_amr_hardware_control(
     return ros_state.enqueue_hardware_command(data.model_dump())
 
 
-@router.get("/hardware/command")
+@router.get("/hardware/command", dependencies=[Depends(_require_ros_bridge_auth)])
 def claim_amr_hardware_command():
     return ros_state.claim_hardware_command()
 
@@ -290,12 +290,12 @@ def get_navigation_path():
     return navigation_state.get_path()
 
 
-@router.get("/navigation/command")
+@router.get("/navigation/command", dependencies=[Depends(_require_ros_bridge_auth)])
 def get_navigation_command():
     return navigation_state.claim_pending()
 
 
-@router.post("/navigation/command/{command_id}/status")
+@router.post("/navigation/command/{command_id}/status", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_navigation_status(
     command_id: int,
     data: NavigationStatusUpdate,
@@ -350,7 +350,7 @@ def update_navigation_status(
     return status
 
 
-@router.post("/navigation/path")
+@router.post("/navigation/path", dependencies=[Depends(_require_ros_bridge_auth)])
 def update_navigation_path(
     data: NavigationPathPayload,
     background_tasks: BackgroundTasks,

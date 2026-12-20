@@ -38,6 +38,11 @@ jobs:
             tests/test_warehouse_ops.py \
             -q --tb=short -p no:cacheprovider
 
+      - name: Run ROS 2 web_bridge HTTP auth unit tests
+        env:
+          PYTHONPATH: ros2_ws/src/web_bridge
+        run: pytest ros2_ws/src/web_bridge/test/test_http_auth.py -q --tb=short -p no:cacheprovider
+
       - name: Run adversarial 2-robot simulation check
         run: python scripts/simulate_fleet_adversarial.py
 
