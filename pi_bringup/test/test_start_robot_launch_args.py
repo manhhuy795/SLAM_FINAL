@@ -65,6 +65,8 @@ def test_backend_env_allowlist_blocks_dangerous_loader_and_cmd_keys():
         "SCAN_MIN_RANGE",
         "FW_RAMP_MPS2",
         "CAMERA_PORT",
+        "CAMERA_ROTATE",
+        "AMR_ROBOT_ID",
         "ROS_DOMAIN_ID",
     ):
         assert pattern.match(allowed), f"Legitimate key unexpectedly blocked: {allowed}"
