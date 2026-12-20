@@ -79,6 +79,14 @@ class FleetCommandPayload(BaseModel):
     force: bool = False
 
 
+class SharedMapConfigPayload(BaseModel):
+    enabled: bool | None = None
+    clear: bool = False
+    edge_id: str | None = None
+    edge_blocked: bool | None = None
+    block_center: bool | None = None
+
+
 async def _push_agv_ws_command(cmd: dict[str, Any] | None) -> None:
     if not cmd:
         return
@@ -107,6 +115,33 @@ def _broadcast_fleet_updates(background_tasks: BackgroundTasks, nav_status=None,
 @router.get("/state")
 def get_fleet_state():
     return fleet_coordinator.get_state()
+
+
+@router.get("/shared-map")
+def get_shared_lidar_map():
+    return fleet_coordinator.get_shared_map_state()
+
+
+@router.post("/shared-map/config")
+def configure_shared_lidar_map(
+    data: SharedMapConfigPayload,
+    background_tasks: BackgroundTasks,
+    x_fleet_token: str | None = Header(default=None),
+    authorization: str | None = Header(default=None),
+):
+    _require_fleet_operator_auth(x_fleet_token, authorization, require_admin=False)
+    try:
+        snap = fleet_coordinator.configure_shared_map(
+            enabled=data.enabled,
+            clear=data.clear,
+            edge_id=data.edge_id,
+            edge_blocked=data.edge_blocked,
+            block_center=data.block_center,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _broadcast_fleet_updates(background_tasks)
+    return snap
 
 
 @router.post("/agv/telemetry")

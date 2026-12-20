@@ -1,0 +1,6 @@
+{
+  "name": "wrms-testing-evidence",
+  "private": true,
+  "type": "module",
+  "description": "Archived Web UI test, benchmark, and Ground Truth measurement tools preserved as thesis verification evidence (excluded from production WMS bundle)."
+}

@@ -8,12 +8,10 @@ import {
   History,
   LayoutDashboard,
   Map,
-  Navigation,
-  ScanSearch,
 } from 'lucide-react';
 
 
-// Grouped by the operator's job: run the warehouse, run the robots, review what happened.
+// Grouped by the operator's job: run the warehouse, dispatch the fleet, monitor operations.
 export const navGroups = [
   {
     id: 'overview',
@@ -26,19 +24,17 @@ export const navGroups = [
     label: 'Kho hàng',
     items: [
       { id: 'tasks', label: 'Nhiệm vụ vận chuyển', icon: ClipboardList },
-      { id: 'inventory', label: 'Hàng hóa & vị trí', icon: Boxes },
+      { id: 'inventory', label: 'Hàng hóa & vị trí kệ', icon: Boxes },
       { id: 'map-products', label: 'Bản đồ kho', icon: Map },
     ],
   },
   {
     id: 'robots',
-    label: 'Robot',
+    label: 'Đội robot',
     items: [
-      { id: 'robots', label: 'Đội robot', icon: Bot },
       { id: 'fleet', label: 'Điều phối 2 Robot', icon: ArrowLeftRight },
-      { id: 'camera', label: 'Camera AI', icon: Camera },
-      { id: 'navigation', label: 'Điều hướng & kiểm thử', icon: Navigation },
-      { id: 'ai-testing', label: 'Nhận diện hàng hóa', icon: ScanSearch },
+      { id: 'camera', label: 'Camera AI hàng hóa', icon: Camera },
+      { id: 'robots', label: 'Quản lý robot', icon: Bot },
     ],
   },
   {

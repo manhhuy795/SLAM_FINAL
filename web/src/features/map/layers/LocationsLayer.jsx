@@ -85,6 +85,34 @@ function MapLocation({
       </text>
 
 
+      {location.location_type === 'RACK' && Number(location.capacity) > 0 && (
+        <>
+          <rect
+            x={width - 31}
+            y="5"
+            width="26"
+            height="11"
+            rx="3"
+            fill="#161C24"
+            stroke="#334155"
+            strokeWidth="0.6"
+          />
+          <text
+            x={width - 18}
+            y="10.5"
+            textAnchor="middle"
+            dominantBaseline="central"
+            fill="#CBD5E1"
+            fontFamily="JetBrains Mono, monospace"
+            fontSize="5.8"
+            fontWeight="700"
+          >
+            {Number(location.stock_qty ?? 0)}/{Number(location.capacity)}
+          </text>
+        </>
+      )}
+
+
       <text
         x="7"
         y="21"

@@ -6,9 +6,6 @@ import {
 
 import Header from "./shared/ui/Header";
 import Sidebar, { PAGE_IDS } from "./shared/ui/Sidebar";
-import PageHeader from "./shared/ui/PageHeader";
-import NavigationPanel from "./features/robots/amr/NavigationPanel";
-import FleetTestSuiteCard from "./features/robots/shared/FleetTestSuiteCard";
 import RobotStatus from "./features/robots/shared/RobotStatus";
 import FleetPage from "./features/robots/shared/FleetPage";
 import UnifiedCameraPage from "./features/robots/shared/UnifiedCameraPage";
@@ -21,7 +18,6 @@ import Robots from "./features/robots/shared/Robots";
 import MapProducts from "./features/map/MapProducts";
 import Alerts from "./features/alerts/Alerts";
 import History from "./features/history/History";
-import AiRecognition from "./features/ai-testing/AiRecognition";
 
 import {
   getAlerts,
@@ -77,12 +73,6 @@ export default function App() {
 
   const [navigation, setNavigation] = useState(readNavigation);
   const activePage = navigation.page;
-  // NavigationPanel holds the running test sequence (legs, arrivals, report) in its own state:
-  // once opened it stays mounted (hidden) so leaving the page does not stop a run or lose data.
-  const [navigationMounted, setNavigationMounted] = useState(activePage === "navigation");
-  useEffect(() => {
-    if (activePage === "navigation") setNavigationMounted(true);
-  }, [activePage]);
 
   // null until the first load answers, so the offline banner does not flash on start-up
   const [backendOnline, setBackendOnline] = useState(null);
@@ -92,7 +82,6 @@ export default function App() {
   const [alerts, setAlerts] = useState([]);
   const [operator, setOperator] = useState(null);
   const [amrLiveOnline, setAmrLiveOnline] = useState(false);
-  const [navRefPath, setNavRefPath] = useState(null);
 
 
   useEffect(() => {
@@ -360,36 +349,6 @@ export default function App() {
               initialRobot={navigation.robotCode || 'AMR-01'}
               onSelectRobot={(code) => handleNavigate('camera', code)}
             />
-          </main>
-        )}
-
-        {navigationMounted && (
-          <main className="page-content"
-            style={activePage === "navigation" ? undefined : { display: "none" }}
-            aria-hidden={activePage !== "navigation"}>
-            <div className="page-shell navigation-page">
-              <PageHeader
-                title="Điều hướng & kiểm thử"
-                description="Gửi AMR-01 tới một trạm, chạy các vòng kiểm thử Nav2 và xem báo cáo sai số."
-              />
-              <div className="navigation-layout">
-                <div className="navigation-map">
-                  {/* Only the panel (run state) stays mounted while hidden; the map polls and
-                      redraws its canvas, so it is unmounted off-page (Dashboard has its own). */}
-                  {activePage === "navigation" && <WarehouseMap referencePath={navRefPath} />}
-                </div>
-                <div className="navigation-controls">
-                  <NavigationPanel onReferencePathChange={setNavRefPath} />
-                  {activePage === "navigation" && <FleetTestSuiteCard defaultOpen />}
-                </div>
-              </div>
-            </div>
-          </main>
-        )}
-
-        {activePage === "ai-testing" && (
-          <main className="page-content">
-            <AiRecognition amrLiveOnline={amrLiveOnline} />
           </main>
         )}
 

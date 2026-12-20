@@ -74,8 +74,8 @@ class TestWmsClosedLoop(unittest.TestCase):
 
         racks = {r["code"]: r for r in body["inventory"]["racks"]}
         self.assertIn("DE_DO_1", racks)
-        self.assertAlmostEqual(racks["DE_DO_1"]["x"], 1.74, places=2)
-        self.assertAlmostEqual(racks["DE_DO_1"]["y"], -0.28, places=2)
+        self.assertAlmostEqual(racks["DE_DO_1"]["x"], 1.78, places=2)
+        self.assertAlmostEqual(racks["DE_DO_1"]["y"], -0.12, places=2)
         self.assertEqual(racks["DE_DO_1"]["mapped_class"], "cylinder")
 
         # Adjust stock via delta

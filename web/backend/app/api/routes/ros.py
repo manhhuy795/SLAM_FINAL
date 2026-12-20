@@ -124,6 +124,12 @@ def update_ros_scan_points(
         "LIDAR_SCAN_UPDATED",
         payload,
     )
+    if fleet_coordinator.ingest_lidar_scan_points(payload.get("points") or []):
+        queue_broadcast(
+            background_tasks,
+            "FLEET_STATUS_UPDATED",
+            fleet_coordinator.get_state(),
+        )
     return payload
 
 

@@ -37,7 +37,7 @@ import {
   getStationLocks,
 } from './fleetUi';
 import StationButtons from './StationButtons';
-import FleetTestSuiteCard from './FleetTestSuiteCard';
+import SharedLidarMapCard from './SharedLidarMapCard';
 import useFleetCommand from './useFleetCommand';
 
 const PICKING_RACKS = [
@@ -495,12 +495,16 @@ export default function FleetCoordinationPanel({ onOpenCamera = null }) {
         )}
       </section>
 
-      {/* 4. 1-Click Automated 2-Robot Collision Avoidance & Full Rotation Test Suite */}
-      <FleetTestSuiteCard bothOnline={Boolean(amr.connected && agv.connected)} />
+      {/* 4. Cooperative Shared LiDAR Static Obstacle Map (always auto-enabled) */}
+      <SharedLidarMapCard
+        sharedMap={fleet.shared_lidar_map}
+        agvDetourRoute={fleet.agv_detour_route}
+        onRefresh={refresh}
+      />
 
-      {/* 5. Manual 5-station controls collapsed for engineering / testing */}
+      {/* 5. Direct station dispatch collapsed for manual operator overrides */}
       <details className="fleet-tech ops-manual-drawer">
-        <summary>Điều khiển thủ công từng trạm (chế độ kỹ thuật / kiểm thử)</summary>
+        <summary>Điều khiển di chuyển trực tiếp theo trạm</summary>
         <div className="ops-manual-stack">
           <div className="ops-manual-block">
             <header className="fleet-robot-header">

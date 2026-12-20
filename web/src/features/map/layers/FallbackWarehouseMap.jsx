@@ -38,7 +38,7 @@ export default function FallbackWarehouseMap({ locations, robots, tasks, agvPose
         <svg
           viewBox="0 0 640 340"
           role="img"
-          aria-label="Bản đồ tổng quan kho thử nghiệm"
+          aria-label="Bản đồ tổng quan kho hàng"
         >
           <defs>
             <pattern
@@ -102,6 +102,9 @@ export default function FallbackWarehouseMap({ locations, robots, tasks, agvPose
           {!bounds.isCompactArena && <RestrictedZone />}
 
 
+          {/* Lối đi chính nối các kệ trên sơ đồ kho */}
+          {bounds.isCompactArena && <ArenaAisles locations={locations} bounds={bounds} />}
+
           {/* Location thật từ DB */}
           <LocationsLayer locations={locations} activeTasks={activeTasks} bounds={bounds} />
 
@@ -134,6 +137,34 @@ export default function FallbackWarehouseMap({ locations, robots, tasks, agvPose
         )}
       </div>
 
+  );
+}
+
+function ArenaAisles({ locations, bounds }) {
+  const byCode = Object.fromEntries(locations.map((loc) => [loc.code, loc]));
+  const pairs = [
+    ['HOME', 'PICKUP'],
+    ['PICKUP', 'DE_DO_1'],
+    ['PICKUP', 'DE_DO_2'],
+    ['PICKUP', 'DE_DO_3'],
+  ].filter(([a, b]) => byCode[a] && byCode[b]);
+
+  return (
+    <g>
+      {pairs.map(([a, b]) => (
+        <line
+          key={`${a}-${b}`}
+          x1={toSvgX(byCode[a].x, bounds)}
+          y1={toSvgY(byCode[a].y, bounds)}
+          x2={toSvgX(byCode[b].x, bounds)}
+          y2={toSvgY(byCode[b].y, bounds)}
+          stroke="#273244"
+          strokeWidth="3"
+          strokeDasharray="5 4"
+          strokeLinecap="round"
+        />
+      ))}
+    </g>
   );
 }
 

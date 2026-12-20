@@ -1,24 +1,24 @@
 import { worldToCanvas } from "../transforms/slamMap.js";
 
 export const WAREHOUSE_ARENA_OVERLAY = {
-  // WAREHOUSE_ROUNDED_1455_1625 — tọa độ đo thực tế trên bản đồ localization cố định (LIDAR_X=0.0)
-  xMin: 0.0,
-  xMax: 1.74,
-  yMin: -0.82,
-  yMax: 0.66,
+  // WAREHOUSE_ROUNDED_1455_1625 — tọa độ đo thực tế trên bản đồ localization cố định (2026-12-20, LIDAR_FIX=-1.7 deg)
+  xMin: 0.06,
+  xMax: 1.78,
+  yMin: -0.87,
+  yMax: 0.69,
   cornerRadius: 0.17,
   crossLines: [
-    [{ x: 0.0, y: 0.0 }, { x: 0.80, y: 0.06 }],
-    [{ x: 0.80, y: 0.06 }, { x: 1.74, y: -0.28 }],
-    [{ x: 0.80, y: 0.06 }, { x: 1.06, y: 0.66 }],
-    [{ x: 0.80, y: 0.06 }, { x: 0.82, y: -0.82 }],
+    [{ x: 0.06, y: -0.04 }, { x: 0.91, y: -0.09 }],
+    [{ x: 0.91, y: -0.09 }, { x: 1.78, y: -0.12 }],
+    [{ x: 0.91, y: -0.09 }, { x: 0.99, y: 0.69 }],
+    [{ x: 0.91, y: -0.09 }, { x: 0.87, y: -0.87 }],
   ],
   nodes: [
-    { id: "HOME", x: 0.0, y: 0.0, color: "#22c55e" },
-    { id: "CENTER", x: 0.80, y: 0.06, color: "#3b82f6" },
-    { id: "DE_DO_1", x: 1.74, y: -0.28, color: "#f59e0b" },
-    { id: "DE_DO_2", x: 1.06, y: 0.66, color: "#eab308" },
-    { id: "DE_DO_3", x: 0.82, y: -0.82, color: "#f97316" },
+    { id: "HOME", x: 0.06, y: -0.04, color: "#22c55e" },
+    { id: "CENTER", x: 0.91, y: -0.09, color: "#3b82f6" },
+    { id: "DE_DO_1", x: 1.78, y: -0.12, color: "#f59e0b" },
+    { id: "DE_DO_2", x: 0.99, y: 0.69, color: "#eab308" },
+    { id: "DE_DO_3", x: 0.87, y: -0.87, color: "#f97316" },
   ],
 };
 

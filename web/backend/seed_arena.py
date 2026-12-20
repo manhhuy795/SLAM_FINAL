@@ -21,11 +21,11 @@ from init_db import init_database
 
 
 ARENA_LOCATIONS = [
-    {"code": "HOME", "name": "Trạm Home (Xuất phát)", "location_type": "HOME", "x": 0.0, "y": 0.0, "yaw": 0.0},
-    {"code": "PICKUP", "name": "Trạm Nhận Hàng (Center)", "location_type": "PICKUP", "x": 0.80, "y": 0.06, "yaw": 0.0},
-    {"code": "DE_DO_1", "name": "Kệ 1 — Hàng Điện tử (Hình trụ)", "location_type": "RACK", "x": 1.74, "y": -0.28, "yaw": 0.0},
-    {"code": "DE_DO_2", "name": "Kệ 2 — Hàng Cơ khí (Hộp chữ nhật)", "location_type": "RACK", "x": 1.06, "y": 0.66, "yaw": 1.57},
-    {"code": "DE_DO_3", "name": "Kệ 3 — Dụng cụ (Lăng trụ tam giác)", "location_type": "RACK", "x": 0.82, "y": -0.82, "yaw": -1.57},
+    {"code": "HOME", "name": "Trạm Home (Xuất phát)", "location_type": "HOME", "x": 0.06, "y": -0.04, "yaw": 0.0, "stock_qty": 0, "capacity": 0},
+    {"code": "PICKUP", "name": "Trạm Nhận Hàng (Center)", "location_type": "PICKUP", "x": 0.91, "y": -0.09, "yaw": 0.0, "stock_qty": 0, "capacity": 0},
+    {"code": "DE_DO_1", "name": "Kệ 1 — Hàng Điện tử (Hình trụ)", "location_type": "RACK", "x": 1.78, "y": -0.12, "yaw": 0.0, "stock_qty": 0, "capacity": 10},
+    {"code": "DE_DO_2", "name": "Kệ 2 — Hàng Cơ khí (Hộp chữ nhật)", "location_type": "RACK", "x": 0.99, "y": 0.69, "yaw": 1.57, "stock_qty": 0, "capacity": 10},
+    {"code": "DE_DO_3", "name": "Kệ 3 — Dụng cụ (Lăng trụ tam giác)", "location_type": "RACK", "x": 0.87, "y": -0.87, "yaw": -1.57, "stock_qty": 0, "capacity": 10},
 ]
 
 ARENA_PRODUCTS = [

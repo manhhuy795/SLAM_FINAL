@@ -34,12 +34,12 @@ def _builtin(station_id, name, label, x, y, yaw, role, cargo_class=None):
 # Same coordinates/headings as the single-goal WAREHOUSE_ROUTES in NavigationPanel.jsx.
 DEFAULT_STATIONS = {
     DEFAULT_MAP_NAME: [
-        _builtin("HOME", "HOME", "HOME (sạc / xuất phát)", 0.0, 0.0, 3.14, "HOME"),
-        _builtin("CENTER", "CENTER", "CENTER (+)", 0.80, 0.06, 0.0, "WAYPOINT"),
-        _builtin("DE_DO_1", "DE_DO_1", "Kệ Trên · ELECTRONIC", 1.74, -0.28, 0.0, "SHELF", "cylinder"),
-        _builtin("DE_DO_2", "DE_DO_2", "Kệ Trái · MECHANICAL", 1.06, 0.66, 1.57, "SHELF",
+        _builtin("HOME", "HOME", "HOME (sạc / xuất phát)", 0.06, -0.04, 3.14, "HOME"),
+        _builtin("CENTER", "CENTER", "CENTER (+)", 0.91, -0.09, 0.0, "WAYPOINT"),
+        _builtin("DE_DO_1", "DE_DO_1", "Kệ Trên · ELECTRONIC", 1.78, -0.12, 0.0, "SHELF", "cylinder"),
+        _builtin("DE_DO_2", "DE_DO_2", "Kệ Trái · MECHANICAL", 0.99, 0.69, 1.57, "SHELF",
                  "rectangular_box"),
-        _builtin("DE_DO_3", "DE_DO_3", "Kệ Phải · TOOL", 0.82, -0.82, -1.57, "SHELF",
+        _builtin("DE_DO_3", "DE_DO_3", "Kệ Phải · TOOL", 0.87, -0.87, -1.57, "SHELF",
                  "triangular_prism"),
     ],
 }

@@ -281,6 +281,28 @@ class P0SafetyAndSecurityTests(unittest.TestCase):
         self.assertEqual(snap["git_sha"], "abc1234")
         self.assertEqual(snap["suite_version"], "2.1")
 
+    # --- P0-03: Calibrated 5-station AMR<->AGV alignment (<= 1.5 cm residual) ---
+    def test_calibrated_amr_agv_affine_alignment_under_15mm(self):
+        import math
+        from app.services.fleet_coordinator import AGV_CANONICAL_STATIONS, AMR_STATION_COORDS, amr_to_map_coords
+
+        for code, (gx, gy) in AGV_CANONICAL_STATIONS.items():
+            ac = AMR_STATION_COORDS[code]
+            mx, my, _ = amr_to_map_coords(ac["x"], ac["y"])
+            err_cm = math.hypot(mx - gx, my - gy) * 100.0
+            self.assertLessEqual(err_cm, 1.5, f"Station {code} affine residual {err_cm:.2f} cm > 1.5 cm")
+
+    # --- Routing regression: never pick VIA_CENTER as hold spot inside LINE-01 corridor ---
+    def test_plan_amr_route_never_holds_on_via_center_inside_corridor(self):
+        from app.services.fleet_routing import LANE_CLEAR_M, dist_to_corridor, plan_amr_route
+
+        corridor = [(0.728, 0.000), (0.728, 0.812)]
+        route = plan_amr_route((0.732, 0.801), "HOME", (0.728, 0.000), corridor)
+        self.assertTrue(route["legs"], "Expected AMR-01 to step out of LINE-01 corridor")
+        last_code, last_xy = route["legs"][-1]
+        self.assertNotEqual(last_code, "VIA_CENTER")
+        self.assertGreaterEqual(dist_to_corridor(last_xy, corridor), LANE_CLEAR_M - 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

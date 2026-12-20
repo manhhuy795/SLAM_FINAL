@@ -42,6 +42,9 @@ web/backend/data/phone_camera_devices.json
 web/backend/data/agv_camera.json
 web/backend/data/fleet_test_reports/
 web/backend/data/task_proofs/
+*.db-wal
+*.db-shm
+*.db-journal
 web/test-results/
 
 # OS / IDE / Logs

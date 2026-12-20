@@ -165,7 +165,7 @@ export default function Header({
             <span className="brand-mark" aria-hidden="true" />
             <div className="brand-copy">
               <span className="brand-title">WRMS</span>
-              <span className="brand-subtitle">Kho thử nghiệm AMR</span>
+              <span className="brand-subtitle">Quản lý Kho Thông Minh</span>
             </div>
           </div>
         </div>

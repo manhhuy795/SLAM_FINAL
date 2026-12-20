@@ -16,12 +16,12 @@ SCAN_MIN_RANGE="${SCAN_MIN_RANGE:-0.16}"
 SCAN_STAMP_MIDPOINT_FRACTION="${SCAN_STAMP_MIDPOINT_FRACTION:-0.5}"
 SCAN_STAMP_OFFSET_SEC="${SCAN_STAMP_OFFSET_SEC:-0.0}"
 # Real LiDAR pose minus the declared LIDAR_X/Y/YAW, applied to the beams by scan_fix.py.
-# Measured 2026-12-12 (340 SLAM corrections, after the LiDAR was levelled). Whenever the LiDAR
-# is touched: drive a benchmark, rerun tools/calibrate_lidar_mount.py. All 0 = off.
+# Recalibrated 2026-12-20 via tools/calibrate_lidar_mount.py (158 SLAM corrections,
+# RMS 4.5 -> 1.8 cm). Whenever the LiDAR is touched: drive a run and rerun calibrate_lidar_mount.py.
 # Keep LIDAR_X/Y/YAW as they were when the map was built (changing them smears the saved map).
-LIDAR_FIX_YAW_DEG="${LIDAR_FIX_YAW_DEG:-9.3}"
-LIDAR_FIX_X="${LIDAR_FIX_X:--0.028}"
-LIDAR_FIX_Y="${LIDAR_FIX_Y:-0.013}"
+LIDAR_FIX_YAW_DEG="${LIDAR_FIX_YAW_DEG:--1.7}"
+LIDAR_FIX_X="${LIDAR_FIX_X:--0.031}"
+LIDAR_FIX_Y="${LIDAR_FIX_Y:-0.005}"
 # rclpy refuses an integer ("0") for a double parameter: always pass a decimal point.
 for _v in SCAN_MIN_RANGE SCAN_STAMP_MIDPOINT_FRACTION SCAN_STAMP_OFFSET_SEC LIDAR_FIX_YAW_DEG LIDAR_FIX_X LIDAR_FIX_Y; do
   LC_ALL=C printf -v "$_v" '%.4f' "${!_v}"

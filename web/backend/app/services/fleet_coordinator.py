@@ -39,24 +39,25 @@ from app.services.fleet_routing import (
 )
 from app.services.navigation import navigation_state
 from app.services.ros_state import ros_state
+from app.services.shared_lidar_map import SharedLidarObstacleMap
 
 
-# Calibrated 5-station coordinates on AMR_01 ROS 2 `map` frame
+# Calibrated 5-station coordinates on AMR_01 ROS 2 `map` frame (2026-12-20, post LIDAR_FIX=-1.7 deg;
+# matches physical '+' tape centers with <= 1.15 cm affine residual against AGV_CANONICAL_STATIONS)
 AMR_STATION_COORDS: Dict[str, Dict[str, float]] = {
-    "HOME": {"x": 0.00, "y": 0.00, "yaw": 0.0},
-    "CENTER": {"x": 0.80, "y": 0.06, "yaw": 0.0},
-    "DE_DO_1": {"x": 1.74, "y": -0.28, "yaw": 0.0},
-    "DE_DO_2": {"x": 1.06, "y": 0.66, "yaw": 1.57},
-    "DE_DO_3": {"x": 0.82, "y": -0.82, "yaw": -1.57},
+    "HOME": {"x": 0.06, "y": -0.04, "yaw": 0.0},
+    "CENTER": {"x": 0.91, "y": -0.09, "yaw": 0.0},
+    "DE_DO_1": {"x": 1.78, "y": -0.12, "yaw": 0.0},
+    "DE_DO_2": {"x": 0.99, "y": 0.69, "yaw": 1.57},
+    "DE_DO_3": {"x": 0.87, "y": -0.87, "yaw": -1.57},
 }
 
 # Standby parking spot for AMR-01 when LINE-01 is occupying HOME during 2-robot ops.
 # AGV arena ~(0.18, 0.24), in the free HOME/DE_DO_2 quadrant of the "+" track:
 #   0.60 m from LINE-01 at HOME and at DE_DO_2 (clear of the 0.54 m resume ring),
-#   >= 0.55 m from both track arms (LINE-01 passing by never enters the 0.46 m yield ring).
-# The old spot (0.32, 0.48) was only 0.49 m from HOME — inside the yield/resume band — so AMR-01
-# parked next to LINE-01 yielded and never resumed (fleet test Bài 3, 16/12).
-AMR_HOME_STANDBY_COORDS: Dict[str, float] = {"x": 0.35, "y": 0.60, "yaw": 0.0}
+#   >= 0.55 m from both track arms (LINE-01 passing by never enters the 0.46 m yield ring),
+#   28.2 cm from nearest static wall on warehouse_arena.pgm.
+AMR_HOME_STANDBY_COORDS: Dict[str, float] = {"x": 0.36, "y": 0.53, "yaw": 0.0}
 
 # Canonical 5-station coordinates on AGV_Ver2 1.455m x 1.625m arena frame
 AGV_CANONICAL_STATIONS: Dict[str, Tuple[float, float]] = {
@@ -68,9 +69,10 @@ AGV_CANONICAL_STATIONS: Dict[str, Tuple[float, float]] = {
 }
 
 # 5-point least-squares 2D Affine transform: AMR ROS `map` -> AGV arena coordinates
-AMR_TO_AGV_MAP_X = (-0.15806, -0.93765, 0.79626)
-AMR_TO_AGV_MAP_Y = (0.90169, -0.13691, 0.00470)
-AMR_TO_AGV_YAW_OFFSET_DEG = 80.5
+# Residuals across all 5 stations: HOME 0.62 cm, CENTER 1.15 cm, DE_DO_1 0.64 cm, DE_DO_2 0.89 cm, DE_DO_3 0.88 cm.
+AMR_TO_AGV_MAP_X = (-0.04325, -0.92927, 0.68776)
+AMR_TO_AGV_MAP_Y = (0.94122, -0.07237, -0.06183)
+AMR_TO_AGV_YAW_OFFSET_DEG = 92.6
 
 WATCHDOG_TIMEOUT_SEC = 5.0
 PROXIMITY_YIELD_M = 0.46
@@ -202,6 +204,8 @@ class FleetCoordinator:
             self.agv_target_station: str = ""
             self.pending_agv_command: Optional[Dict[str, Any]] = None
             self.queued_agv_command: Optional[Dict[str, Any]] = None
+            self.agv_detour_route: Optional[Dict[str, Any]] = None
+            self.shared_map: SharedLidarObstacleMap = SharedLidarObstacleMap()
             self._agv_cmd_seq: int = 0
             self._last_agv_ack_id: int = 0
             self._unacked_stop_cmd_id: int = 0
@@ -991,6 +995,18 @@ class FleetCoordinator:
                             f"GO_TO:{q_agv_st}", station=q_agv_st, reason="lane_clear_release"
                         )
 
+            # 0b) Advance multi-hop AGV detour route around static LiDAR obstacles once each hop completes
+            if (
+                self.agv_detour_route is not None
+                and effects["agv_cmd"] is None
+                and not agv_moving
+                and self._agv_proximity_stopped_at == 0.0
+                and self.queued_agv_command is None
+            ):
+                hop_cmd = self._advance_agv_detour_locked(agv)
+                if hop_cmd is not None:
+                    effects["agv_cmd"] = hop_cmd
+
             # 0) Early lane-ahead brake for LINE-01: if AMR-01 is still physically inside LINE-01's
             #    remaining lane ahead (e.g. departing/reversing/spinning off DE_DO_1 in Bài 3/Bài 5),
             #    brake LINE-01 early so it stops cleanly while AMR-01 finishes its EXIT leg.
@@ -1022,8 +1038,8 @@ class FleetCoordinator:
                 # Let AMR-01 keep driving/updating its escape route instead of returning before step 5.
 
             # 1) Yield zone: <= 0.40 m (always) or <= 0.46 m (closing)
-            if dist <= PROXIMITY_CRITICAL_M or (
-                dist <= PROXIMITY_YIELD_M and closing_in and not passing_parked_agv and not clear_of_line
+            if dist <= PROXIMITY_CRITICAL_M + 1e-9 or (
+                dist <= PROXIMITY_YIELD_M + 1e-9 and closing_in and not passing_parked_agv and not clear_of_line
             ):
                 if nav_state in ("SENDING", "NAVIGATING") and not self.yielding_for_agv and not amr_exiting_line:
                     cancelled = None
@@ -1045,9 +1061,9 @@ class FleetCoordinator:
                 # inside the <= 0.40 m stop band instead of waiting for a second sample.
                 no_history = len(self._dist_history) < 2
                 need_agv_stop = (
-                    dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M
-                    or (dist <= PROXIMITY_AGV_STOP_M and amr_stopped)
-                    or (dist <= PROXIMITY_AGV_STOP_M and amr_in_lane_ahead)
+                    dist <= PROXIMITY_AGV_IMMEDIATE_STOP_M + 1e-9
+                    or (dist <= PROXIMITY_AGV_STOP_M + 1e-9 and amr_stopped)
+                    or (dist <= PROXIMITY_AGV_STOP_M + 1e-9 and amr_in_lane_ahead)
                 )
                 resume_grace_active = (
                     not amr_in_lane_ahead
@@ -1243,6 +1259,78 @@ class FleetCoordinator:
         return not leaving
 
     # ------------------------------------------------------------------
+    # Shared LiDAR static obstacle map (AMR-01 -> LINE-01 AGV detour)
+    # ------------------------------------------------------------------
+    def ingest_lidar_scan_points(self, ros_points: List[List[float]]) -> bool:
+        """Project AMR-01's live ROS ``map`` scan points onto LINE-01's 8-edge track graph."""
+        with self._lock:
+            amr = self.get_amr_summary()
+            agv = self.get_agv_summary()
+            amr_xy = (float(amr["map_x"]), float(amr["map_y"])) if amr.get("connected") else None
+            agv_xy = (float(agv["x"]), float(agv["y"])) if agv.get("connected") else None
+            return self.shared_map.ingest_ros_scan_points(
+                ros_points,
+                ros_to_agv=amr_to_map_coords,
+                amr_xy=amr_xy,
+                agv_xy=agv_xy,
+            )
+
+    def get_shared_map_state(self) -> Dict[str, Any]:
+        with self._lock:
+            snap = self.shared_map.get_snapshot()
+            snap["agv_detour_route"] = (
+                dict(self.agv_detour_route) if self.agv_detour_route is not None else None
+            )
+            return snap
+
+    def configure_shared_map(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        clear: bool = False,
+        edge_id: Optional[str] = None,
+        edge_blocked: Optional[bool] = None,
+        block_center: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            if enabled is not None:
+                self.shared_map.set_enabled(bool(enabled))
+                if not enabled:
+                    self.agv_detour_route = None
+            if clear:
+                self.shared_map.clear_obstacles()
+                self.agv_detour_route = None
+            if block_center is not None:
+                self.shared_map.set_manual_center_block(bool(block_center))
+            if edge_id is not None and edge_blocked is not None:
+                if not self.shared_map.set_manual_edge_block(edge_id, bool(edge_blocked)):
+                    raise ValueError(f"Cạnh bản đồ AGV không hợp lệ: '{edge_id}'")
+            return self.get_shared_map_state()
+
+    def _advance_agv_detour_locked(self, agv: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        route = self.agv_detour_route
+        if not route:
+            return None
+        waypoints = route.get("waypoints") or []
+        if not waypoints:
+            self.agv_detour_route = None
+            return None
+        if agv.get("station") != waypoints[0]:
+            return None
+        remaining = list(waypoints[1:])
+        if not remaining:
+            self.agv_detour_route = None
+            return None
+        next_hop = remaining[0]
+        route["waypoints"] = remaining
+        code, body = self._dispatch_agv_goto_locked(next_hop, force=False, _from_detour=True)
+        if code == 200 and body.get("status") == "success":
+            return body.get("command")
+        # Next hop is temporarily blocked by AMR-01 conflict -> restore waypoint so next tick retries
+        route["waypoints"] = [agv.get("station"), *remaining]
+        return None
+
+    # ------------------------------------------------------------------
     # Public hooks & commands
     # ------------------------------------------------------------------
     def on_amr_ros_update(self) -> Dict[str, Any]:
@@ -1405,6 +1493,7 @@ class FleetCoordinator:
             if act in ("stop", "estop"):
                 self.agv_target_station = ""
                 self.queued_agv_command = None
+                self.agv_detour_route = None
                 self._agv_proximity_stopped_at = 0.0
                 self._agv_resume_station = ""
                 cmd = self._queue_agv_cmd("STOP", reason="operator_stop")
@@ -1431,120 +1520,176 @@ class FleetCoordinator:
                 if fw_cmd == "RESET_ODOM":
                     self.agv_target_station = ""
                     self.queued_agv_command = None
+                    self.agv_detour_route = None
                 cmd = self._queue_agv_cmd(fw_cmd, reason=f"operator_{act}")
                 return 200, {"status": "success", "message": msg, "command": cmd}
 
             if act in ("go_to", "goto_station", "return_home"):
                 st = "HOME" if act == "return_home" else (station or "HOME").strip().upper()
-                if st not in AMR_STATION_COORDS:
-                    return 400, {"status": "error", "message": f"Trạm không hợp lệ: '{st}'"}
-
-                amr = self.get_amr_summary()
-                agv = self.get_agv_summary()
-                cur_st = agv["station"] or None
-                exiting_center = (cur_st == "CENTER" and st != "CENTER")
-                if not force and amr["connected"]:
-                    if st in amr["occupied_stations"] and not self._amr_leaving_station(amr, st):
-                        return 200, {
-                            "status": "blocked_conflict",
-                            "blocked": True,
-                            "station": st,
-                            "conflict_robot": amr["robot_id"],
-                            "message": f"⚠️ Trạm {st} đang được {amr['robot_id']} chiếm — chặn lệnh AGV chống va chạm!",
-                        }
-                    # On the '+' track, every trip between two distinct outer stations (straight OR
-                    # 90 deg turn) passes through CENTER; only exiting CENTER is never blocked.
-                    crosses_center = (
-                        not exiting_center
-                        and (st == "CENTER" or cur_st is None or cur_st != st)
-                    )
-                    # AMR-01 parked or immobilized in the crossing blocks the line; one actively
-                    # driving out of it re-routes off the line.
-                    amr_can_move = amr["nav2_online"] and not amr["estop_active"]
-                    q_st = str((self.queued_amr_command or {}).get("station", "")).upper()
-                    agv_after_preview = dict(
-                        agv,
-                        target_station=st,
-                        occupied_stations=[x for x in (cur_st, st) if x],
-                    )
-                    amr_queued_would_release = (
-                        (q_st in AMR_STATION_COORDS or q_st == "HOME_STANDBY")
-                        and q_st != "CENTER"
-                        and not self._agv_holds_station(agv_after_preview, q_st)
-                    )
-                    amr_on_the_move = amr_can_move and (
-                        bool(self.amr_route and self.amr_route.get("legs"))
-                        or amr["nav_state"] in ("SENDING", "NAVIGATING")
-                        or amr_queued_would_release
-                    )
-                    if crosses_center and amr["in_center"] and not amr_on_the_move:
-                        return 200, {
-                            "status": "blocked_conflict",
-                            "blocked": True,
-                            "station": st,
-                            "conflict_robot": amr["robot_id"],
-                            "message": f"⚠️ Ngã tư CENTER đang có {amr['robot_id']} đi qua — giữ AGV đứng chờ chống cắt mặt!",
-                        }
-                self.agv_target_station = st
-                self._agv_proximity_stopped_at = 0.0
-                self._agv_resume_station = ""
-                self.queued_agv_command = None
-                # Immediately release a queued AMR command waiting on the station LINE-01 is
-                # leaving (e.g. Bài 3: AMR at DE_DO_1 queued for HOME; Bài 5: AMR at DE_DO_1
-                # queued for DE_DO_3) so AMR-01 starts exiting at t=0.
-                amr_nav_status = None
-                if self.queued_amr_command and amr["connected"] and amr["nav2_online"] and not amr["estop_active"]:
-                    agv_after = self.get_agv_summary()
-                    q_st = str(self.queued_amr_command.get("station", "")).upper()
-                    if (q_st in AMR_STATION_COORDS or q_st == "HOME_STANDBY") and not self._agv_holds_station(agv_after, q_st):
-                        self.queued_amr_command = None
-                        amr_nav_status = self._start_amr_route(q_st, amr, agv_after)
-                        amr = self.get_amr_summary()
-                # If LINE-01 is still cleanly parked at a station and AMR-01 is actively leaving
-                # LINE-01's upcoming lane (e.g. reversing/spinning off DE_DO_1), hold LINE-01 at
-                # its start station until AMR-01 steps >= 0.45 m clear. That lets LINE-01 drive
-                # the entire leg non-stop instead of hitting a mid-leg STOP past AGV_Ver2's 0.35 m
-                # useGlobalLineProgress resume limit.
-                amr_actively_clearing = (
-                    amr["connected"]
-                    and amr["nav2_online"]
-                    and not amr["estop_active"]
-                    and (
-                        bool(self.amr_route and self.amr_route.get("legs"))
-                        or amr["nav_state"] in ("SENDING", "NAVIGATING")
-                    )
-                )
-                hold_at_station = (
-                    not force
-                    and agv["connected"]
-                    and not agv["moving"]
-                    and not exiting_center
-                    and amr_actively_clearing
-                    and self._amr_ahead_in_agv_lane(amr, agv, st)
-                )
-                if hold_at_station:
-                    self.queued_agv_command = {
-                        "station": st,
-                        "waiting_for": amr["robot_id"],
-                        "queued_at": round(time.time(), 3),
-                    }
-                    cmd = None
-                    msg = f"Đã nhận lệnh AGV_Ver2 → {st} (chờ AMR-01 bước khỏi làn rồi chạy thẳng không phanh giữa đường)"
-                else:
-                    cmd = self._queue_agv_cmd(f"GO_TO:{st}", station=st, reason="operator_goto")
-                    msg = f"Đã phát lệnh AGV_Ver2 → {st}"
-                res_body: Dict[str, Any] = {
-                    "status": "success",
-                    "message": msg,
-                    "command": cmd,
-                }
-                if hold_at_station:
-                    res_body["queued"] = True
-                if amr_nav_status is not None:
-                    res_body["amr_nav_status"] = amr_nav_status
-                return 200, res_body
+                return self._dispatch_agv_goto_locked(st, force=force, _from_detour=False)
 
             return 400, {"status": "error", "message": f"Lệnh AGV không được hỗ trợ: '{act}'"}
+
+    def _dispatch_agv_goto_locked(
+        self,
+        st: str,
+        *,
+        force: bool = False,
+        _from_detour: bool = False,
+    ) -> Tuple[int, Dict[str, Any]]:
+        if st not in AMR_STATION_COORDS:
+            return 400, {"status": "error", "message": f"Trạm không hợp lệ: '{st}'"}
+
+        amr = self.get_amr_summary()
+        agv = self.get_agv_summary()
+        cur_st = agv["station"] or None
+
+        detour_info: Optional[Dict[str, Any]] = None
+        if not _from_detour:
+            if (
+                not force
+                and self.shared_map.enabled
+                and cur_st in AGV_CANONICAL_STATIONS
+                and cur_st != st
+            ):
+                plan = self.shared_map.plan_agv_route(cur_st, st)
+                if not plan["reachable"]:
+                    self.agv_detour_route = None
+                    return 200, {
+                        "status": "blocked_obstacle",
+                        "blocked": True,
+                        "station": st,
+                        "blocked_edges": plan["blocked_edges"],
+                        "message": (
+                            f"⚠️ Không có đường vòng tới {st} — các cạnh line bị vật cản cố định chắn "
+                            f"(phát hiện từ LiDAR AMR-01: {', '.join(plan['blocked_edges'])})."
+                        ),
+                    }
+                if plan["detoured"] and len(plan["waypoints"]) > 1:
+                    detour_info = {
+                        "goal": st,
+                        "waypoints": list(plan["waypoints"]),
+                        "full_path": list(plan["path"]),
+                        "avoided_edges": list(plan["avoided_edges"]),
+                        "distance_m": plan["distance_m"],
+                    }
+                    st = plan["waypoints"][0]
+                else:
+                    self.agv_detour_route = None
+            else:
+                self.agv_detour_route = None
+
+        exiting_center = (cur_st == "CENTER" and st != "CENTER")
+        if not force and amr["connected"]:
+            if st in amr["occupied_stations"] and not self._amr_leaving_station(amr, st):
+                return 200, {
+                    "status": "blocked_conflict",
+                    "blocked": True,
+                    "station": st,
+                    "conflict_robot": amr["robot_id"],
+                    "message": f"⚠️ Trạm {st} đang được {amr['robot_id']} chiếm — chặn lệnh AGV chống va chạm!",
+                }
+            # On the '+' track, every trip between two distinct outer stations (straight OR
+            # 90 deg turn) passes through CENTER; only exiting CENTER is never blocked.
+            crosses_center = (
+                not exiting_center
+                and (st == "CENTER" or cur_st is None or cur_st != st)
+            )
+            # AMR-01 parked or immobilized in the crossing blocks the line; one actively
+            # driving out of it re-routes off the line.
+            amr_can_move = amr["nav2_online"] and not amr["estop_active"]
+            q_st = str((self.queued_amr_command or {}).get("station", "")).upper()
+            agv_after_preview = dict(
+                agv,
+                target_station=st,
+                occupied_stations=[x for x in (cur_st, st) if x],
+            )
+            amr_queued_would_release = (
+                (q_st in AMR_STATION_COORDS or q_st == "HOME_STANDBY")
+                and q_st != "CENTER"
+                and not self._agv_holds_station(agv_after_preview, q_st)
+            )
+            amr_on_the_move = amr_can_move and (
+                bool(self.amr_route and self.amr_route.get("legs"))
+                or amr["nav_state"] in ("SENDING", "NAVIGATING")
+                or amr_queued_would_release
+            )
+            if crosses_center and amr["in_center"] and not amr_on_the_move:
+                return 200, {
+                    "status": "blocked_conflict",
+                    "blocked": True,
+                    "station": st,
+                    "conflict_robot": amr["robot_id"],
+                    "message": f"⚠️ Ngã tư CENTER đang có {amr['robot_id']} đi qua — giữ AGV đứng chờ chống cắt mặt!",
+                }
+
+        if detour_info is not None:
+            self.agv_detour_route = detour_info
+        self.agv_target_station = st
+        self._agv_proximity_stopped_at = 0.0
+        self._agv_resume_station = ""
+        self.queued_agv_command = None
+        # Immediately release a queued AMR command waiting on the station LINE-01 is
+        # leaving (e.g. Bài 3: AMR at DE_DO_1 queued for HOME; Bài 5: AMR at DE_DO_1
+        # queued for DE_DO_3) so AMR-01 starts exiting at t=0.
+        amr_nav_status = None
+        if self.queued_amr_command and amr["connected"] and amr["nav2_online"] and not amr["estop_active"]:
+            agv_after = self.get_agv_summary()
+            q_st = str(self.queued_amr_command.get("station", "")).upper()
+            if (q_st in AMR_STATION_COORDS or q_st == "HOME_STANDBY") and not self._agv_holds_station(agv_after, q_st):
+                self.queued_amr_command = None
+                amr_nav_status = self._start_amr_route(q_st, amr, agv_after)
+                amr = self.get_amr_summary()
+        # If LINE-01 is still cleanly parked at a station and AMR-01 is actively leaving
+        # LINE-01's upcoming lane (e.g. reversing/spinning off DE_DO_1), hold LINE-01 at
+        # its start station until AMR-01 steps >= 0.45 m clear. That lets LINE-01 drive
+        # the entire leg non-stop instead of hitting a mid-leg STOP past AGV_Ver2's 0.35 m
+        # useGlobalLineProgress resume limit.
+        amr_actively_clearing = (
+            amr["connected"]
+            and amr["nav2_online"]
+            and not amr["estop_active"]
+            and (
+                bool(self.amr_route and self.amr_route.get("legs"))
+                or amr["nav_state"] in ("SENDING", "NAVIGATING")
+            )
+        )
+        hold_at_station = (
+            not force
+            and agv["connected"]
+            and not agv["moving"]
+            and not exiting_center
+            and amr_actively_clearing
+            and self._amr_ahead_in_agv_lane(amr, agv, st)
+        )
+        if hold_at_station:
+            self.queued_agv_command = {
+                "station": st,
+                "waiting_for": amr["robot_id"],
+                "queued_at": round(time.time(), 3),
+            }
+            cmd = None
+            msg = f"Đã nhận lệnh AGV_Ver2 → {st} (chờ AMR-01 bước khỏi làn rồi chạy thẳng không phanh giữa đường)"
+        else:
+            cmd = self._queue_agv_cmd(f"GO_TO:{st}", station=st, reason="shared_map_detour" if detour_info or _from_detour else "operator_goto")
+            if detour_info is not None:
+                route_str = " → ".join(detour_info["full_path"])
+                msg = f"Né vật cản LiDAR ({', '.join(detour_info['avoided_edges'])}) — AGV_Ver2 tự đi vòng: {route_str}"
+            else:
+                msg = f"Đã phát lệnh AGV_Ver2 → {st}"
+        res_body: Dict[str, Any] = {
+            "status": "success",
+            "message": msg,
+            "command": cmd,
+        }
+        if detour_info is not None:
+            res_body["detoured"] = True
+            res_body["agv_detour_route"] = dict(detour_info)
+        if hold_at_station:
+            res_body["queued"] = True
+        if amr_nav_status is not None:
+            res_body["amr_nav_status"] = amr_nav_status
+        return 200, res_body
 
     def _build_estop_status_locked(self, amr: Dict[str, Any], agv: Dict[str, Any]) -> Dict[str, Any]:
         es = self._estop_state
@@ -1622,6 +1767,7 @@ class FleetCoordinator:
             self._clear_yield_and_queue()
             self.agv_target_station = ""
             self.queued_agv_command = None
+            self.agv_detour_route = None
             self._agv_proximity_stopped_at = 0.0
             self._agv_resume_station = ""
             agv_cmd = self._queue_agv_cmd("STOP", reason="fleet_estop")
@@ -1732,6 +1878,8 @@ class FleetCoordinator:
                 "queued_amr_command": self.queued_amr_command,
                 "queued_agv_command": self.queued_agv_command,
                 "amr_route": self._route_public(),
+                "agv_detour_route": dict(self.agv_detour_route) if self.agv_detour_route else None,
+                "shared_lidar_map": self.shared_map.get_snapshot(),
                 "pending_agv_command": self.pending_agv_command,
                 "station_locks": station_locks,
                 "estop_status": self._build_estop_status_locked(amr, agv),
